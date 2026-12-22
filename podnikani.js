@@ -1,16 +1,17 @@
 /* ============================================================
-   Podnikání – příjmy a výdaje živnosti, doklady a daně
+   Podnikání - příjmy a výdaje živnosti, doklady a daně
 
    Data žijí v data.business vedle osobního rozpočtu a synchronizují
    se s ním. S měsícem je to propojené třemi směry:
-   – příjem z podnikání se ukáže v Příjmech měsíce, kdy přišel,
-   – rezerva na daně z každé platby je převod ve „Kam poslat peníze“,
-   – zaplacený výdaj z kategorie Podnikání se sám zapíše sem.
+   - příjem z podnikání se ukáže v Příjmech měsíce, kdy přišel,
+   - rezerva na daně z každé platby je převod ve „Kam poslat peníze“,
+   - zaplacený výdaj z kategorie Podnikání se sám zapíše sem.
    Řádky v měsíci mají pevná id odvozená od záznamu (bi-, br-, bm-, b-),
    takže je dvě zařízení nezaloží dvakrát.
    ============================================================ */
-import * as dane from './dane.js';
-import { createDocs, zip, isImage } from './doklady.js';
+import * as dane from './dane.js?v=mxz6x5u1';
+import { createDocs, zip, isImage } from './doklady.js?v=mxz6x5u1';
+import * as fa from './faktury.js?v=mxz6x5u1';
 
 export const KAT_PRIJMY = [
   ['foceni', 'Focení', 'c-camera'],
@@ -78,7 +79,10 @@ export function createBusiness(api) {
   const D = () => api.data;
   const B = () => api.data.business;
 
-  const docs = createDocs({ mode: () => api.storageMode, syncConfig: api.syncConfig });
+  const docs = createDocs({
+    mode: () => api.storageMode, syncConfig: api.syncConfig,
+    prefix: api.docsPrefix, fallback: api.docsFallback, sifra: api.sifra,
+  });
 
   let tab = 'prehled';
   let year = null;
@@ -153,7 +157,11 @@ export function createBusiness(api) {
     const b = d.business;
     b.settings = { start: null, end: null, rezim: 'auto', pausal: 60, reserveAccount: null, bizBlocks: null, jmeno: '', ico: '', ...(b.settings || {}) };
     b.settings.link = { ...LINK_DEFAULT, ...(b.settings.link || {}) };
-    for (const k of ['income', 'expenses', 'payments', 'moves']) if (!Array.isArray(b[k])) b[k] = [];
+    for (const k of ['income', 'expenses', 'payments', 'moves', 'invoices']) if (!Array.isArray(b[k])) b[k] = [];
+    // Údaje na faktuře vyplní uživatel v Nastavení podnikání.
+    b.settings.dodavatel = { ...fa.DODAVATEL, ...(b.settings.dodavatel || {}) };
+    if (!b.settings.jmeno) b.settings.jmeno = b.settings.dodavatel.jmeno;
+    if (!b.settings.ico) b.settings.ico = b.settings.dodavatel.ico;
     if (!b.checklist || typeof b.checklist !== 'object' || Array.isArray(b.checklist)) b.checklist = {};
     return b;
   }
@@ -205,7 +213,7 @@ export function createBusiness(api) {
     const prijmy = sum(inc, (e) => e.amount);
     const vydaje = sum(exp, deductible);
     const mesice = dane.mesiceCinnosti(y, s.start, s.end);
-    const opts = { rok: y, mesice, rezim: s.rezim, pausal: s.pausal };
+    const opts = { rok: y, mesice, rezim: s.rezim, pausal: s.pausal, jine: api.jinePrijmy ? api.jinePrijmy(y) : 0 };
     const calc = dane.spocitej({ ...opts, prijmy, vydaje });
     const created = (e) => e.created || '';
     const rezervy = dane.rozpisRezerv({
@@ -244,7 +252,7 @@ export function createBusiness(api) {
   }
 
   /* Čísla záznamů: P26-001 příjmy, V26-001 výdaje, v každém roce od jedničky.
-     Dvě zařízení můžou rozdat stejné číslo – pozdější záznam pak dostane nové. */
+     Dvě zařízení můžou rozdat stejné číslo - pozdější záznam pak dostane nové. */
   function renumber() {
     const b = B();
     let changed = false;
@@ -337,7 +345,7 @@ export function createBusiness(api) {
       if (!e.touched && e.label !== w.label) { e.label = w.label; changed = true; }
     }
     for (const [id, w] of wanted) {
-      if (b.expenses.some((x) => x.id === id)) continue;   // odpojený ručně – nechat být
+      if (b.expenses.some((x) => x.id === id)) continue;   // odpojený ručně - nechat být
       b.expenses.push({
         id, created: new Date().toISOString(), date: w.date, amount: w.amount,
         label: w.label, supplier: w.label, cat: guessVydaj(w.label),
@@ -436,7 +444,7 @@ export function createBusiness(api) {
           changed = true;
           continue;
         }
-        // Odškrtnuté v měsíci (nebo celý převod najednou) – rozpočet má přednost.
+        // Odškrtnuté v měsíci (nebo celý převod najednou) - rozpočet má přednost.
         if (!!it.paid !== srcDone) {
           if (x.kind === 'income') {
             x.src.reserve = it.paid ? { amount: x.amount, date: it.paidAt || today } : null;
@@ -455,13 +463,49 @@ export function createBusiness(api) {
     return changed;
   }
 
+  /* Vystavená faktura = příjem v evidenci (invoiceId). Částku, odběratele
+     a data bere příjem z faktury; zaplacení (date) se mění u příjmu. */
+  function incomeFromInvoice(f, e) {
+    const label = (f.polozky || []).map((p) => (p.popis || '').trim()).filter(Boolean)[0] || `Faktura ${f.no}`;
+    const want = {
+      invoiceNo: f.no, issued: f.issued, amount: fa.soucet(f),
+      client: (f.odberatel?.nazev || '').trim(), label,
+      method: f.uhrada === 'hotove' ? 'hotove' : 'ucet',
+    };
+    if (!e.date) want.due = f.due;
+    let changed = false;
+    for (const [k, v] of Object.entries(want)) if (e[k] !== v) { e[k] = v; changed = true; }
+    return changed;
+  }
+  function linkInvoices() {
+    const b = B();
+    let changed = false;
+    for (const [f] of fa.opravDuplicity(b.invoices)) {
+      toast(`Faktura dostala nové číslo ${f.no}, stejné už bylo na jiném zařízení.`);
+      changed = true;
+    }
+    for (const f of b.invoices) {
+      let e = b.income.find((x) => x.invoiceId === f.id);
+      if (!e) {
+        e = { id: 'fi-' + f.id, created: f.created || new Date().toISOString(), date: null, cat: 'foceni', files: [], note: '', invoiceId: f.id };
+        e.no = nextNo(b.income, 'P', fa.rokFaktury(f) || Number(todayIso().slice(0, 4)));
+        b.income.push(e);
+        incomeFromInvoice(f, e);
+        e.cat = guessPrijem(`${e.label} ${e.client}`);
+        changed = true;
+      } else if (incomeFromInvoice(f, e)) changed = true;
+    }
+    return changed;
+  }
+
   // Volá se před každým uložením a vykreslením. Vrací true, když něco změnilo.
   function reconcile() {
     const b = D().business;
     if (!b || !Array.isArray(b.income)) return false;
     ensure();
     fresh();
-    let changed = renumber();
+    let changed = linkInvoices();
+    if (renumber()) changed = true;
     if (linkExpenses()) { changed = true; renumber(); fresh(); }
     if (linkPeriods()) changed = true;
     fresh();
@@ -534,6 +578,7 @@ export function createBusiness(api) {
     }
     const actions = h('div', { class: 'biz-actions' },
       h('button', { type: 'button', class: 'btn btn-primary', onclick: () => openEntry(null, { type: 'prijem' }) }, ico('i-plus'), 'Příjem'),
+      h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => openInvoice(null), title: 'Vystavit fakturu mimo Evenilo (firmy, agentury)' }, ico('i-file'), 'Faktura'),
       h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => openEntry(null, { type: 'vydaj' }) }, ico('i-plus'), 'Výdaj'),
       h('button', { type: 'button', class: 'btn btn-quiet', onclick: quickCapture, title: 'Vyfotit účtenku a doplnit ji hned nebo později' }, ico('c-camera'), 'Účtenka'),
     );
@@ -549,6 +594,8 @@ export function createBusiness(api) {
     out.push(renderFigures(Y));
     const att = renderAttention(Y);
     if (att) out.push(att);
+    const inv = renderInvoices(Y);
+    if (inv) out.push(inv);
     out.push(section('Hranice pro rok ' + Y.y, 'Od kdy co platíš a kolik ti ještě zbývá.', renderLimits(Y, true)));
     const terms = renderTerms();
     if (terms) out.push(terms);
@@ -575,7 +622,7 @@ export function createBusiness(api) {
     if (savings) acc.append(h('option', { value: 'new:' + savings.id, text: `Nový podúčet Daně u ${savings.name}` }));
     for (const a of d.accounts) acc.append(h('option', { value: a.id, text: a.parent ? `${a.name} (část ${d.accounts.find((x) => x.id === a.parent)?.name || ''})` : a.name }));
     acc.append(h('option', { value: '', text: 'Nikam, jen ukazovat' }));
-    return h('section', { class: 'biz-setup glass' },
+    return h('section', { class: 'biz-setup' },
       h('h3', { text: 'Než začneš' }),
       h('p', { text: 'Den zahájení živnosti potřebuju kvůli hranici pro sociální pojištění: v prvním roce se zkracuje podle měsíců, kdy podnikáš. Přesné datum najdeš ve výpisu z živnostenského rejstříku, zatím stačí odhad.' }),
       h('div', { class: 'biz-setup-grid' },
@@ -648,17 +695,17 @@ export function createBusiness(api) {
     if (Y.zbytek < -50) right.append(h('p', { class: 'biz-hero-note', text: `Máš odloženo o ${fmtCzk(-Y.zbytek)} víc, než zatím vychází. Nevadí, na jaře to přijde vhod.` }));
     right.append(h('p', { class: 'biz-hero-note', text: c.priznani
       ? `Z každé další platby odlož zhruba ${pct(rate)}.`
-      : `Teď odkládáš ${pct(rate)} z každé platby (jen zdravotní). Po 20 000 Kč příjmů to bude ${pct(ratePo)}.` }));
+      : `Teď odkládáš ${pct(rate)} z každé platby (jen zdravotní). Po ${fmtCzk(c.limitPriznani)} příjmů to bude ${pct(ratePo)}.` }));
     for (const j of dane.skoky(c)) {
       if (j.co === 'priznani' && j.zbyva > 0) {
-        right.append(h('p', { class: 'biz-jump', text: `Do 20 000 Kč příjmů zbývá ${fmtCzk(j.zbyva)}. Pak podáváš přiznání a přibude daň asi ${fmtCzk(j.pridej)} najednou.` }));
+        right.append(h('p', { class: 'biz-jump', text: `Do ${fmtCzk(c.limitPriznani)} příjmů zbývá ${fmtCzk(j.zbyva)}. Pak podáváš přiznání a přibude daň asi ${fmtCzk(j.pridej)} najednou.` }));
       }
       if (j.co === 'socialni' && j.zbyva > 0 && j.zbyva < j.prijmyNaHranici * 0.4) {
         right.append(h('p', { class: 'biz-jump is-warn', text: `Blížíš se hranici pro sociální pojištění: zbývá ${fmtCzk(j.zbyva)} příjmů. Až ji přeskočíš, přibude najednou ${fmtCzk(j.pridej)}.` }));
       }
     }
 
-    const card = h('section', { class: 'biz-hero glass', 'aria-label': 'Rezerva na daně' }, left, right);
+    const card = h('section', { class: 'biz-hero', 'aria-label': 'Rezerva na daně' }, left, right);
     const wrap = [card];
     if (pending.length) {
       const list = h('ul', { class: 'biz-pending' });
@@ -685,7 +732,7 @@ export function createBusiness(api) {
     const on = !!e.reserve;
     const amount = on ? e.reserve.amount : reserveOf(e);
     const lbl = h('label', { class: 'pay-check', title: on ? `Odloženo ${fmtCzk(amount)} ${fmtDate(e.reserve.date)}` : `Označit ${fmtCzk(amount)} jako odložené` });
-    const box = h('input', { type: 'checkbox', checked: on, 'aria-label': `Odloženo na daně – ${titleOf(e)}` });
+    const box = h('input', { type: 'checkbox', checked: on, 'aria-label': `Odloženo na daně - ${titleOf(e)}` });
     box.addEventListener('change', () => {
       snapshot();
       setReserve(e, box.checked);
@@ -787,6 +834,8 @@ export function createBusiness(api) {
         if (due >= today) out.push({ date: due, title: `DPH za služby ze zahraničí, ${monthName(ym)}`, note: `${fmtCzk(Math.round(sum(list, (e) => e.amount) * dane.SAZBY.dph))} (${[...new Set(list.map(titleOf))].join(', ')}). Jen když jsi identifikovaná osoba.`, warn: true });
       }
     }
+    const eet = dane.parametry(now + 1).eetOd || dane.parametry(now).eetOd;
+    if (eet && today <= eet) out.push({ date: eet, title: 'Začíná evidence tržeb (EET)', note: 'Týká se peněz, které ti klient dá na místě: hotovost, karta i QR kód. Když fakturu zaplatí doma převodem, neeviduje se.' });
     for (const e of b.income) {
       if (!e.date && e.due && e.amount > 0) out.push({ date: e.due, title: `Splatnost: ${titleOf(e)}`, note: `${fmtCzk(e.amount)}${e.due < today ? ', po splatnosti' : ''}`, warn: e.due < today });
     }
@@ -808,6 +857,7 @@ export function createBusiness(api) {
   }
 
   /* ---------- Hranice ---------- */
+  const zInvestic = (c) => (c.jine ? ` (z toho ${fmtCzk(c.jine)} z investic)` : '');
   function renderLimits(Y, compact) {
     const c = Y.calc;
     const t = Y.terminy;
@@ -824,10 +874,10 @@ export function createBusiness(api) {
       meterEl, h('p', { text }));
 
     rows.push(limit('Daňové přiznání a daň 15 %', c.priznani ? 'nad' : 'pod',
-      meter(Y.prijmy, dane.LIMITY.priznani, c.priznani),
+      meter(Y.prijmy + c.jine, c.limitPriznani, c.priznani),
       c.priznani
-        ? `Příjmy ${fmtCzk(Y.prijmy)} jsou přes 20 000 Kč, takže přiznání podáváš${t.dap ? ` do ${fmtDate(t.dap)}` : ''}. Daň 15 % ze zisku: ${fmtCzk(c.dan)}.`
-        : `Do 20 000 Kč příjmů za rok (hrubých, ne zisku) přiznání nepodáváš a daň z podnikání neplatíš. Zbývá ${fmtCzk(dane.LIMITY.priznani - Y.prijmy)}.`));
+        ? `Příjmy ${fmtCzk(Y.prijmy + c.jine)}${zInvestic(c)} jsou přes ${fmtCzk(c.limitPriznani)}, takže přiznání podáváš${t.dap ? ` do ${fmtDate(t.dap)}` : ''}. Daň 15 % ze zisku: ${fmtCzk(c.dan)}.`
+        : `Do ${fmtCzk(c.limitPriznani)} příjmů vedle zaměstnání za rok (hrubých, ne zisku) přiznání nepodáváš a daň neplatíš. Zbývá ${fmtCzk(c.limitPriznani - Y.prijmy - c.jine)}${zInvestic(c)}.`));
 
     const soc = dane.skoky(c).find((j) => j.co === 'socialni');
     const pausalNote = c.druh === 'pausal' ? ` S paušálem ${c.pausalPct} % to je ${fmtCzk(Math.ceil(c.hranice / (1 - c.pausalPct / 100)))} příjmů.` : '';
@@ -872,7 +922,7 @@ export function createBusiness(api) {
     });
     const seg = h('div', { class: 'chips biz-filters', role: 'group', 'aria-label': 'Filtr' });
     const body = h('div', { class: 'biz-journal', 'aria-live': 'polite' });
-    // Při psaní se překresluje jen seznam, pole zůstane – na telefonu
+    // Při psaní se překresluje jen seznam, pole zůstane - na telefonu
     // by se jinak s každým písmenem zavřela klávesnice.
     search.addEventListener('input', () => { query = search.value; paintJournal(Y, seg, body); });
     paintJournal(Y, seg, body);
@@ -957,7 +1007,7 @@ export function createBusiness(api) {
         h('span', { text: meta.filter(Boolean).join(' · ') })),
       h('span', { class: 'j-date', text: e.date ? shortDate(e.date) : e.issued ? `vyst. ${shortDate(e.issued)}` : '' }),
       doc,
-      h('span', { class: 'j-amount' + (inc ? ' is-in' : ''), text: e.amount ? `${inc ? '+' : '−'}${fmtCzk(e.amount)}` : '–' }),
+      h('span', { class: 'j-amount' + (inc ? ' is-in' : ''), text: e.amount ? `${inc ? '+' : '−'}${fmtCzk(e.amount)}` : '-' }),
     );
     const li = h('li', { class: 'j-row' + (inc && !e.date ? ' is-pending' : '') + (e.draft ? ' is-draft' : '') }, main);
     if (inc && e.date) {
@@ -987,6 +1037,7 @@ export function createBusiness(api) {
     out.push(section('Pro účetní a na konec roku', null, renderExport(Y)));
     out.push(renderChecklist(true));
     out.push(renderSettings());
+    out.push(renderSupplier());
     const strop = 36 * Y.calc.par.prumernaMzda;
     out.push(h('p', { class: 'biz-small', text: `Počítá se s vedlejší činností při zaměstnání: slevu na poplatníka uplatňuje zaměstnavatel, zdravotní pojištění nemá minimum a sociální se platí jen nad rozhodnou částkou. Daň 15 % platí, dokud mzda a zisk dohromady nepřesáhnou ${fmtCzk(strop)} za rok, nad tím 23 %. Nejsem daňový poradce, před podáním si čísla ověř s účetní.` }));
     return out;
@@ -1036,7 +1087,7 @@ export function createBusiness(api) {
         ['Zisk z podnikání', fmtCzk(Math.max(0, c.zisk))],
         ['Daň z něj navíc', fmtCzk(c.dan)],
       ], 'Přiznání podáváš celé i se mzdou z Potvrzení od zaměstnavatele. Elektronicky přes Moje daně, máš datovou schránku.')
-      : box('Daňové přiznání', 'nemusíš', [['Příjmy z podnikání', fmtCzk(Y.prijmy)]], 'Do 20 000 Kč příjmů přiznání nepodáváš a zaměstnavatel ti udělá roční zúčtování. Přehledy ale podáváš vždycky.');
+      : box('Daňové přiznání', 'nemusíš', [['Příjmy z podnikání', fmtCzk(Y.prijmy)]], `Do ${fmtCzk(c.limitPriznani)} příjmů přiznání nepodáváš a zaměstnavatel ti udělá roční zúčtování. Přehledy ale podáváš vždycky.`);
     const cssz = box('Přehled pro ČSSZ', `do ${fmtDate(t.prehledy)}`, [
       ['Příjmy / výdaje', `${fmtCzk(Y.prijmy)} / ${fmtCzk(c.vydaje)}`],
       ['Měsíce vedlejší činnosti', String(Y.mesice)],
@@ -1061,7 +1112,7 @@ export function createBusiness(api) {
       return [
         fmtCzk(p.prumernaMzda), fmtCzk(p.rozhodna), fmtCzk(Math.ceil(p.rozhodna / (1 - 0.6))),
         fmtCzk(p.minVZ), fmtCzk(Math.ceil(p.minVZ * dane.SAZBY.socialni)),
-        fmtCzk(dane.LIMITY.priznani), fmtCzk(dane.LIMITY.dph),
+        fmtCzk(p.priznani), fmtCzk(dane.LIMITY.dph),
       ];
     };
     const labels = [
@@ -1222,7 +1273,7 @@ export function createBusiness(api) {
         h('span', {}, h('b', { text: title }), h('span', { text: hint })));
     };
 
-    // Které kategorie měsíce jsou podnikání – podle názvu, platí pro všechna období.
+    // Které kategorie měsíce jsou podnikání - podle názvu, platí pro všechna období.
     const names = [...new Set(d.periods.flatMap((p) => p.blocks.map((bl) => (bl.name || '').trim())).filter(Boolean))];
     const current = new Set(names.filter((n) => isBizBlock({ name: n })));
     const blocks = h('div', { class: 'chips' }, names.map((n) => h('button', {
@@ -1257,6 +1308,42 @@ export function createBusiness(api) {
           blocks))));
   }
 
+  // Údaje dodavatele na fakturách vystavených v aplikaci.
+  function renderSupplier() {
+    const s = S();
+    const d = s.dodavatel;
+    const input = (key, label, hint, mode) => {
+      const inp = h('input', { type: 'text', class: 'sf-input', value: d[key] ?? '', autocomplete: 'off', inputMode: mode || null });
+      inp.addEventListener('change', () => {
+        snapshot();
+        d[key] = key === 'splatnost' ? (Math.max(0, Math.round(parseNum(inp.value) || 0)) || 14) : inp.value.trim();
+        if (key === 'jmeno') s.jmeno = d.jmeno;
+        if (key === 'ico') s.ico = d.ico.replace(/\s/g, '');
+        // Nový účet: IBAN se spočítá z něj, ať QR platba nemíří jinam.
+        if (key === 'ucet') d.iban = fa.ibanZUctu(d.ucet) ? fa.ibanTisk(fa.ibanZUctu(d.ucet)) : d.iban;
+        commit(null);
+      });
+      return h('label', { class: 'sf-field' }, h('span', { class: 'sf-label', text: label }), inp, hint ? h('span', { class: 'hint', text: hint }) : null);
+    };
+    return h('section', { class: 'biz-section' }, h('details', { class: 'biz-details' },
+      h('summary', {}, h('h3', { text: 'Údaje na faktuře' }), h('span', { class: 'section-note', text: 'dodavatel, sídlo, účet, kontakt' })),
+      h('div', { class: 'biz-settings' },
+        h('p', { class: 'biz-small', text: 'Tak, jak jsi zapsaný v živnostenském rejstříku. Sídlo je virtuální kancelář, bydliště sem nepatří. Změna platí pro nové faktury, vystavené zůstanou, jak byly.' }),
+        h('div', { class: 'biz-settings-grid' },
+          input('jmeno', 'Jméno'),
+          input('ico', 'IČO', null, 'numeric'),
+          input('ulice', 'Sídlo: ulice a číslo'),
+          input('mesto', 'Sídlo: PSČ a město'),
+          input('rejstrik', 'Zápis v evidenci', 'Povinný údaj podle § 435 občanského zákoníku.'),
+          input('znacka', 'Značka pod podpisem'),
+          input('ucet', 'Číslo účtu', 'Podle něj se počítá IBAN i QR platba. Kontroluje se kontrolní součet.'),
+          input('iban', 'IBAN'),
+          input('email', 'E-mail'),
+          input('telefon', 'Telefon'),
+          input('web', 'Web'),
+          input('splatnost', 'Splatnost (dní)', null, 'numeric')))));
+  }
+
   /* ------------------------------------------------------------
      Záznam: formulář
      ------------------------------------------------------------ */
@@ -1269,7 +1356,7 @@ export function createBusiness(api) {
   function dialogEl() {
     if (dialog) return dialog;
     dialog = document.createElement('dialog');
-    dialog.className = 'sheet glass biz-dialog';
+    dialog.className = 'sheet biz-dialog';
     dialog.setAttribute('aria-labelledby', 'bizDialogTitle');
     document.body.append(dialog);
     return dialog;
@@ -1282,7 +1369,7 @@ export function createBusiness(api) {
     let kind = entry ? (isIncome(entry) ? 'prijem' : 'vydaj') : type;
     let draft = entry ? clone(entry) : newEntry(kind);
     let files = [...(draft.files || [])];
-    const added = [];       // nové soubory – při zrušení je zase smazat
+    const added = [];       // nové soubory - při zrušení je zase smazat
     const removed = [];
     const dlg = dialogEl();
     const opener = document.activeElement;
@@ -1307,7 +1394,7 @@ export function createBusiness(api) {
 
     function paint() {
       titleEl.textContent = isNew ? (kind === 'prijem' ? 'Nový příjem' : 'Nový výdaj') : `${kind === 'prijem' ? 'Příjem' : 'Výdaj'} ${draft.no || ''}`.trim();
-      body.replaceChildren(...(kind === 'prijem' ? incomeFields() : expenseFields()), docsField(), noteField());
+      body.replaceChildren(...[...(kind === 'prijem' ? incomeFields() : expenseFields()), docsField(), noteField()].filter(Boolean));
       paintHints();
     }
 
@@ -1362,8 +1449,8 @@ export function createBusiness(api) {
         const y = yearOf(draft.date);
         const Y = yearData(y);
         const base = Y.inc.filter((e) => e.id !== draft.id);
-        const before = dane.spocitej({ rok: y, prijmy: sum(base, (e) => e.amount), vydaje: Y.vydaje, mesice: Y.mesice, rezim: S().rezim, pausal: S().pausal }).celkem;
-        const after = dane.spocitej({ rok: y, prijmy: sum(base, (e) => e.amount) + draft.amount, vydaje: Y.vydaje, mesice: Y.mesice, rezim: S().rezim, pausal: S().pausal }).celkem;
+        const before = dane.spocitej({ rok: y, prijmy: sum(base, (e) => e.amount), vydaje: Y.vydaje, mesice: Y.mesice, rezim: S().rezim, pausal: S().pausal, jine: Y.calc.jine }).celkem;
+        const after = dane.spocitej({ rok: y, prijmy: sum(base, (e) => e.amount) + draft.amount, vydaje: Y.vydaje, mesice: Y.mesice, rezim: S().rezim, pausal: S().pausal, jine: Y.calc.jine }).celkem;
         hints.append(h('p', { class: 'biz-form-reserve' }, 'Z téhle platby odlož na daně ', h('b', { text: fmtCzk(Math.max(0, after - before)) }), '.'));
       }
       if (kind === 'prijem' && !draft.date) {
@@ -1411,8 +1498,19 @@ export function createBusiness(api) {
         h('div', { class: 'field-row' },
           fieldBox('Jak zaplatil', select('method', ZPUSOBY)),
           fieldBox('Číslo faktury', textInput('invoiceNo', 'z Evenila'))),
+        draft.invoiceId ? invoiceNote() : null,
         hints,
       ];
+    }
+
+    function invoiceNote() {
+      const f = B().invoices.find((x) => x.id === draft.invoiceId);
+      if (!f) return null;
+      return h('div', { class: 'biz-inv-note' },
+        h('p', { class: 'hint', text: `Faktura ${f.no} vystavená v aplikaci. Částku, klienta a data měníš ve faktuře, tady jen zaplacení a doklady.` }),
+        h('div', { class: 'biz-inline' },
+          h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => { close(false).then(() => openInvoice(f)); } }, 'Upravit fakturu'),
+          h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => previewInvoice(f) }, 'PDF')));
     }
 
     function expenseFields() {
@@ -1577,6 +1675,8 @@ export function createBusiness(api) {
         snapshot();
         const list = isIncome(entry) ? 'income' : 'expenses';
         B()[list] = B()[list].filter((x) => x !== entry);
+        // Příjem z faktury: bez faktury by se při dalším uložení založil znovu.
+        if (entry.invoiceId) B().invoices = B().invoices.filter((x) => x.id !== entry.invoiceId);
         // Výdaj z rozpočtu se jinak při dalším uložení zapíše znovu.
         if (entry.fromBudget) {
           const p = D().periods.find((x) => x.id === entry.fromBudget.periodId);
@@ -1588,13 +1688,246 @@ export function createBusiness(api) {
         // Soubory dokladů zůstávají uložené, aby šlo smazání vrátit.
         commit(entry.fromBudget ? 'Smazáno. Položka v měsíci se sem už nezapíše.' : 'Smazáno.');
       };
-      api.confirmDelete(`Smazat ${isIncome(entry) ? 'příjem' : 'výdaj'} „${titleOf(entry)}“${entry.amount ? ` za ${fmtCzk(entry.amount)}` : ''}?`, doIt);
+      api.confirmDelete(`Smazat ${isIncome(entry) ? 'příjem' : 'výdaj'} „${titleOf(entry)}“${entry.amount ? ` za ${fmtCzk(entry.amount)}` : ''}?${entry.invoiceId ? ' Smaže se i vystavená faktura.' : ''}`, doIt);
     }
 
     paint();
     dlg.showModal();
     if (file) addFiles([file]).then(() => body.querySelector('.biz-amount')?.focus());
     else if (isNew) body.querySelector('.biz-amount')?.focus();
+  }
+
+  /* ------------------------------------------------------------
+     Faktury mimo Evenilo
+     ------------------------------------------------------------ */
+  const invoiceIncome = (f) => B().income.find((e) => e.invoiceId === f.id);
+  const dodavatel = () => S().dodavatel;
+
+  function renderInvoices(Y) {
+    const list = B().invoices.filter((f) => fa.rokFaktury(f) === Y.y || !invoiceIncome(f)?.date)
+      .sort((a, z) => z.no.localeCompare(a.no));
+    if (!list.length) return null;
+    return section('Vystavené faktury', 'Mimo Evenilo. Do daní se počítají, až peníze přijdou.',
+      h('ul', { class: 'biz-terms biz-invoices' }, list.map((f) => {
+        const e = invoiceIncome(f);
+        const paid = !!e?.date;
+        const late = !paid && f.due < todayIso();
+        return h('li', { class: late ? 'is-warn' : '' },
+          h('span', { class: 'biz-term-date' }, h('b', { text: f.no }), h('span', { text: paid ? `uhrazeno ${shortDate(e.date)}` : late ? 'po splatnosti' : `splatnost ${shortDate(f.due)}` })),
+          h('button', { type: 'button', class: 'biz-term-text biz-inv-main', onclick: () => openInvoice(f) },
+            h('b', { text: f.odberatel?.nazev || 'Bez odběratele' }),
+            h('span', { text: `${fmtCzk(fa.soucet(f))} · ${paid ? 'Uhrazeno' : 'Neuhrazeno'}` })),
+          h('span', { class: 'biz-inv-actions' },
+            !paid && e ? h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => { snapshot(); e.date = todayIso(); commit(`Faktura ${f.no}: zaplaceno dnes. Datum změníš v příjmu ${e.no}.`); } }, 'Přišlo') : null,
+            h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => previewInvoice(f) }, 'PDF')));
+      })));
+  }
+
+  let previewDlg = null;
+  function previewInvoice(f) {
+    if (!previewDlg) {
+      previewDlg = document.createElement('dialog');
+      previewDlg.className = 'sheet biz-preview';
+      previewDlg.setAttribute('aria-label', 'Náhled faktury');
+      previewDlg.addEventListener('click', (ev) => { if (ev.target === previewDlg) previewDlg.close(); });
+      document.body.append(previewDlg);
+    }
+    const frame = h('iframe', { class: 'biz-preview-frame', title: `Faktura ${f.no}` });
+    frame.srcdoc = fa.html(f, { dodavatel: f.dodavatel || dodavatel(), fonts: new URL('fonts/', location.href).href, nahled: true });
+    const print = async () => {
+      const w = frame.contentWindow;
+      if (!w) return;
+      try { await w.document.fonts.ready; } catch { /* nic */ }
+      // Název PDF = titulek dokumentu (Faktura 2026001).
+      const old = document.title;
+      document.title = `Faktura ${f.no}`;
+      w.focus();
+      w.print();
+      setTimeout(() => { document.title = old; }, 1000);
+    };
+    previewDlg.replaceChildren(
+      h('div', { class: 'sheet-head' }, h('h2', { text: `Faktura ${f.no}` }),
+        h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Zavřít', onclick: () => previewDlg.close() }, ico('i-close'))),
+      frame,
+      h('div', { class: 'sheet-foot' },
+        h('span', { class: 'hint biz-preview-hint', text: 'V tisku vyber „Uložit jako PDF“, A4, okraje žádné.' }),
+        h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => previewDlg.close() }, 'Zavřít'),
+        h('button', { type: 'button', class: 'btn btn-primary', onclick: print }, ico('i-download'), 'Tisk / PDF')));
+    if (!previewDlg.open) previewDlg.showModal();
+  }
+
+  function openInvoice(existing) {
+    ensure();
+    const isNew = !existing;
+    const today = todayIso();
+    const d = dodavatel();
+    let draft = existing ? clone(existing) : fa.nova({ dnes: today, faktury: B().invoices, dodavatel: d });
+    if (!draft.polozky?.length) draft.polozky = [{ popis: '', mnozstvi: 1, jednotka: '', cena: null }];
+    const dlg = dialogEl();
+    const opener = document.activeElement;
+    const linked = existing ? invoiceIncome(existing) : null;
+
+    const fieldBox = (label, control, hint, cls = '') => h('label', { class: 'field ' + cls }, h('span', { class: 'field-label', text: label }), control, hint ? h('span', { class: 'hint', text: hint }) : null);
+    const text = (obj, key, placeholder, opts = {}) => {
+      const inp = h(opts.area ? 'textarea' : 'input', { type: opts.area ? null : 'text', class: 'sf-input' + (opts.area ? ' biz-note-input' : ''), placeholder, autocomplete: 'off', inputMode: opts.mode || null, rows: opts.area ? 2 : null });
+      inp.value = obj[key] ?? '';
+      inp.addEventListener('input', () => { obj[key] = inp.value; paintFoot(); });
+      return inp;
+    };
+    const dateIn = (key, label) => {
+      const inp = h('input', { type: 'date', class: 'sf-input', value: draft[key] || '', 'aria-label': label });
+      inp.addEventListener('change', () => {
+        const before = draft.issued;
+        draft[key] = inp.value || null;
+        // Posun vystavení posune i splatnost, dokud ji nikdo neměnil.
+        if (key === 'issued' && draft.issued && before && draft.due === fa.plusDny(before, Number(d.splatnost) || 14)) {
+          draft.due = fa.plusDny(draft.issued, Number(d.splatnost) || 14);
+          dueIn.value = draft.due;
+        }
+        if (key === 'issued' && isNew && draft.issued) {
+          const y = Number(draft.issued.slice(0, 4));
+          if (Number(draft.no.slice(0, 4)) !== y) {
+            const keepVs = draft.vs === draft.no;
+            draft.no = fa.cisloFaktury(B().invoices, y);
+            if (keepVs) { draft.vs = draft.no; vsIn.value = draft.vs; }
+            titleEl.textContent = `Nová faktura ${draft.no}`;
+          }
+        }
+        paintFoot();
+      });
+      return inp;
+    };
+
+    const titleEl = h('h2', { id: 'bizDialogTitle', text: isNew ? `Nová faktura ${draft.no}` : `Faktura ${draft.no}` });
+    const body = h('div', { class: 'sheet-body' });
+    const foot = h('div', { class: 'sheet-foot' });
+    const form = h('form', { class: 'biz-form', novalidate: true }, h('div', { class: 'sheet-head' }, titleEl,
+      h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Zavřít', onclick: () => dlg.close() }, ico('i-close'))), body, foot);
+    dlg.replaceChildren(form);
+    dlg.onclose = () => { if (opener && document.contains(opener)) opener.focus(); };
+    dlg.oncancel = null;
+
+    const o = draft.odberatel = { nazev: '', adresa: '', ico: '', dic: '', ...(draft.odberatel || {}) };
+    // Odběratelé z dřívějších faktur: po výběru názvu se doplní adresa a IČO.
+    const known = new Map(B().invoices.map((f) => [f.odberatel?.nazev, f.odberatel]).filter(([n]) => n));
+    const nazevIn = text(o, 'nazev', 'Firma nebo jméno');
+    nazevIn.setAttribute('list', 'bizInvClients');
+    const adresaIn = text(o, 'adresa', 'Ulice a číslo\nPSČ a město', { area: true });
+    const icoIn = text(o, 'ico', '12345678', { mode: 'numeric' });
+    const dicIn = text(o, 'dic', 'CZ12345678');
+    nazevIn.addEventListener('change', () => {
+      const k = known.get(nazevIn.value);
+      if (!k || o.adresa || o.ico) return;
+      Object.assign(o, { adresa: k.adresa || '', ico: k.ico || '', dic: k.dic || '' });
+      adresaIn.value = o.adresa; icoIn.value = o.ico; dicIn.value = o.dic;
+      paintFoot();
+    });
+
+    const items = h('div', { class: 'biz-inv-items' });
+    const totalEl = h('b', { class: 'biz-inv-total' });
+    function paintItems() {
+      items.replaceChildren(...draft.polozky.map((p, i) => {
+        const num = (key, label) => {
+          const inp = h('input', { type: 'text', inputMode: 'decimal', class: 'sf-input', 'aria-label': label, placeholder: key === 'cena' ? 'Kč' : 'ks', autocomplete: 'off', value: p[key] != null ? String(p[key]).replace('.', ',') : '' });
+          inp.addEventListener('input', () => { p[key] = parseNum(inp.value); paintFoot(); });
+          return inp;
+        };
+        return h('div', { class: 'biz-inv-item' },
+          h('input', { type: 'text', class: 'sf-input', placeholder: 'Popis: focení plesu 11. 12. 2026', 'aria-label': 'Popis položky', autocomplete: 'off', value: p.popis || '', oninput: (ev) => { p.popis = ev.target.value; paintFoot(); } }),
+          num('mnozstvi', 'Množství'),
+          num('cena', 'Cena za kus v Kč'),
+          h('button', {
+            type: 'button', class: 'row-del', 'aria-label': 'Odebrat položku', disabled: draft.polozky.length < 2,
+            onclick: () => { draft.polozky.splice(i, 1); paintItems(); paintFoot(); },
+          }, ico('i-trash')));
+      }));
+    }
+    paintItems();
+
+    const uhrada = h('select', { class: 'sf-select' }, fa.UHRADY.map(([k, l]) => h('option', { value: k, text: l })));
+    uhrada.value = draft.uhrada;
+    uhrada.addEventListener('change', () => { draft.uhrada = uhrada.value; paintFoot(); });
+    const vsIn = text(draft, 'vs', draft.no, { mode: 'numeric' });
+    const dueIn = dateIn('due', 'Splatnost');
+
+    const missEl = h('p', { class: 'hint is-warn' });
+    body.replaceChildren(
+      h('p', { class: 'sf-label', text: 'Odběratel' }),
+      fieldBox('Název', nazevIn),
+      h('datalist', { id: 'bizInvClients' }, [...known.keys()].map((n) => h('option', { value: n }))),
+      fieldBox('Adresa', adresaIn),
+      h('div', { class: 'field-row' }, fieldBox('IČO', icoIn, 'Když ho má.'), fieldBox('DIČ', dicIn, 'Jen když ho má.')),
+      h('div', { class: 'field' },
+        h('span', { class: 'field-label', text: 'Položky' }),
+        h('div', { class: 'biz-inv-item biz-inv-item-head', 'aria-hidden': 'true' }, h('span', { text: 'Popis' }), h('span', { text: 'Množství' }), h('span', { text: 'Cena za kus' }), h('span')),
+        items,
+        h('div', { class: 'biz-inv-sum' },
+          h('button', { type: 'button', class: 'btn btn-quiet doc-add', onclick: () => { draft.polozky.push({ popis: '', mnozstvi: 1, jednotka: '', cena: null }); paintItems(); paintFoot(); } }, ico('i-plus'), 'Přidat položku'),
+          h('span', {}, 'Celkem ', totalEl))),
+      h('div', { class: 'field-row' }, fieldBox('Vystaveno', dateIn('issued', 'Vystaveno')), fieldBox('Datum plnění', dateIn('duzp', 'Datum uskutečnění plnění'), 'Kdy jsi fotil (DUZP).')),
+      h('div', { class: 'field-row' }, fieldBox('Splatnost', dueIn), fieldBox('Úhrada', uhrada)),
+      h('div', { class: 'field-row' }, fieldBox('Číslo účtu', h('input', { type: 'text', class: 'sf-input', value: d.ucet || '', disabled: true }), 'Mění se v Daně → Údaje na faktuře.'), fieldBox('Variabilní symbol', vsIn)),
+      fieldBox('Poznámka na faktuře', text(draft, 'poznamka', 'Nepovinné, např. číslo objednávky', { area: true })),
+      linked ? h('p', { class: 'hint', text: `V evidenci jako příjem ${linked.no}: ${linked.date ? `uhrazeno ${fmtDate(linked.date)}` : 'neuhrazeno'}. Zaplacení označíš tlačítkem Přišlo.` }) : h('p', { class: 'hint', text: 'Po vystavení se faktura zapíše do Příjmů jako neuhrazená. Do daní se počítá, až peníze přijdou.' }),
+      missEl);
+
+    function paintFoot() {
+      totalEl.textContent = fmtCzk(fa.soucet(draft));
+      const miss = fa.chybi(draft, d);
+      missEl.textContent = miss.length ? `Chybí: ${miss.join(', ')}.` : '';
+      missEl.hidden = !miss.length;
+      foot.replaceChildren(...[
+        !isNew ? h('button', { type: 'button', class: 'btn btn-quiet biz-del', onclick: removeInvoice }, 'Smazat') : null,
+        h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => dlg.close() }, 'Zrušit'),
+        h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => previewInvoice({ ...draft, dodavatel: d }) }, 'Náhled'),
+        h('button', { type: 'submit', class: 'btn btn-primary', disabled: miss.length > 0 }, isNew ? 'Vystavit' : 'Uložit'),
+      ].filter(Boolean));
+    }
+
+    form.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      if (fa.chybi(draft, d).length) return;
+      snapshot();
+      draft.polozky = draft.polozky.filter((p) => String(p.popis || '').trim() || Number(p.cena))
+        .map((p) => ({ ...p, popis: String(p.popis).trim(), mnozstvi: p.mnozstvi ?? 1, cena: Math.round((p.cena || 0) * 100) / 100 }));
+      for (const k of ['nazev', 'adresa', 'ico', 'dic']) o[k] = String(o[k] || '').trim();
+      o.ico = o.ico.replace(/\s/g, '');
+      // Údaje dodavatele se uloží s fakturou: pozdější změna v nastavení starou fakturu nepřepíše.
+      draft.dodavatel = { ...d };
+      draft.updated = new Date().toISOString();
+      let saved;
+      if (existing) {
+        Object.keys(existing).forEach((k) => delete existing[k]);
+        Object.assign(existing, draft);
+        saved = existing;
+      } else {
+        // Číslo až teď: mezitím mohla přibýt faktura z druhého zařízení.
+        const keepVs = draft.vs === draft.no;
+        draft.no = fa.cisloFaktury(B().invoices, Number(draft.issued.slice(0, 4)));
+        if (keepVs) draft.vs = draft.no;
+        draft.id = uid();
+        draft.created = new Date().toISOString();
+        B().invoices.push(draft);
+        saved = draft;
+      }
+      dlg.close();
+      commit(isNew ? `Faktura ${saved.no} vystavená a zapsaná do příjmů jako neuhrazená.` : `Faktura ${saved.no} uložená.`);
+      if (isNew) previewInvoice(saved);
+    });
+
+    function removeInvoice() {
+      api.confirmDelete(`Smazat fakturu ${existing.no} pro ${existing.odberatel?.nazev || 'odběratele'}? Smaže se i příjem v evidenci. Fakturu, kterou už odběratel dostal, nemaž, oprav ji.`, () => {
+        snapshot();
+        B().invoices = B().invoices.filter((x) => x !== existing);
+        B().income = B().income.filter((x) => x.invoiceId !== existing.id);
+        dlg.close();
+        commit('Faktura smazaná.');
+      });
+    }
+
+    paintFoot();
+    dlg.showModal();
+    if (isNew) nazevIn.focus();
   }
 
   // Rychlé vyfocení účtenky: foťák a hned formulář výdaje.
@@ -1628,7 +1961,7 @@ export function createBusiness(api) {
     }
     if (!docDialog) {
       docDialog = document.createElement('dialog');
-      docDialog.className = 'sheet glass doc-dialog';
+      docDialog.className = 'sheet doc-dialog';
       document.body.append(docDialog);
     }
     const dl = h('a', { class: 'btn btn-quiet', href: url, download: meta.name }, ico('i-download'), 'Stáhnout');
@@ -1647,7 +1980,7 @@ export function createBusiness(api) {
   const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const csvCell = (s) => `"${String(s ?? '').replace(/"/g, '""')}"`;
   const num = (n) => (n == null ? '' : String(Math.round(n * 100) / 100).replace('.', ','));
-  // Bez diakritiky – Průzkumník ve Windows čeština v názvech uvnitř ZIPu ne vždy zvládne.
+  // Bez diakritiky - Průzkumník ve Windows čeština v názvech uvnitř ZIPu ne vždy zvládne.
   const safeName = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '')
     .replace(/[^a-z0-9 _.-]+/gi, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
   // Do podkladů jde jen to, co patří do podnikání v daném roce.
@@ -1697,8 +2030,8 @@ export function createBusiness(api) {
     const exp = forYear(b.expenses, y);
     const money = (n) => esc(fmtCzk(n));
     const tr = (cells, cls = '') => `<tr${cls ? ` class="${cls}"` : ''}>${cells.map((x, i) => `<td${i && typeof x === 'number' ? ' class="n"' : ''}>${typeof x === 'number' ? money(x) : esc(x)}</td>`).join('')}</tr>`;
-    const docList = (e) => docNames(e).map((x) => x.name).join(', ') || '–';
-    return `<!DOCTYPE html><html lang="cs"><head><meta charset="utf-8"><title>Podnikání ${y} – podklady</title>
+    const docList = (e) => docNames(e).map((x) => x.name).join(', ') || '-';
+    return `<!DOCTYPE html><html lang="cs"><head><meta charset="utf-8"><title>Podnikání ${y} - podklady</title>
 <style>
 body{font:14px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:#111;max-width:980px;margin:32px auto;padding:0 16px}
 h1{font-size:24px;margin:0 0 4px}h2{font-size:17px;margin:28px 0 8px;border-bottom:1px solid #ccc;padding-bottom:4px}
@@ -1722,16 +2055,16 @@ ${tr(['Celkem', c.pausal.celkem, c.skutecne.celkem], 't')}
 
 <h2>Pro přiznání a přehledy</h2>
 <table>
-${tr(['Příloha č. 1, ř. 101 – příjmy podle § 7', Y.prijmy])}
-${tr(['Příloha č. 1, ř. 102 – výdaje podle § 7', c.vydaje])}
+${tr(['Příloha č. 1, ř. 101 - příjmy podle § 7', Y.prijmy])}
+${tr(['Příloha č. 1, ř. 102 - výdaje podle § 7', c.vydaje])}
 ${tr(['Zisk (dílčí základ daně § 7)', Math.max(0, c.zisk)])}
-${tr(['Přehled ČSSZ – vyměřovací základ', c.socVZ])}
-${tr(['Přehled ČSSZ – rozhodná částka za rok', c.hranice])}
-${tr(['Přehled ČSSZ – pojistné', c.soc])}
-${tr(['Přehled ZP – vyměřovací základ (50 % zisku)', c.zdrVZ])}
-${tr(['Přehled ZP – pojistné', c.zdr])}
+${tr(['Přehled ČSSZ - vyměřovací základ', c.socVZ])}
+${tr(['Přehled ČSSZ - rozhodná částka za rok', c.hranice])}
+${tr(['Přehled ČSSZ - pojistné', c.soc])}
+${tr(['Přehled ZP - vyměřovací základ (50 % zisku)', c.zdrVZ])}
+${tr(['Přehled ZP - pojistné', c.zdr])}
 </table>
-<p>${c.priznani ? `Přiznání podat do ${esc(fmtDate(t.dap))} (elektronicky).` : 'Příjmy nepřesáhly 20 000 Kč, přiznání není povinné.'} Přehledy do ${esc(fmtDate(t.prehledy))}.</p>
+<p>${c.priznani ? `Přiznání podat do ${esc(fmtDate(t.dap))} (elektronicky).` : `Příjmy nepřesáhly ${esc(fmtCzk(c.limitPriznani))}, přiznání není povinné.`} Přehledy do ${esc(fmtDate(t.prehledy))}.</p>
 ${Y.exp.some((e) => e.foreign) ? `<p class="warn">Obsahuje výdaje za služby od firem ze zahraničí (${esc(Y.exp.filter((e) => e.foreign).map(titleOf).join(', '))}). Prověřit povinnosti identifikované osoby k DPH.</p>` : ''}
 
 <h2>Příjmy (${inc.length})</h2>
@@ -1828,8 +2161,10 @@ ${missing.length ? `<p class="warn">Tyhle doklady se nepodařilo přibalit (nejs
   async function afterSync({ first = false } = {}) {
     const b = D().business;
     if (!b) return;
-    if (first) docs.queueAll([...b.income, ...b.expenses].flatMap((e) => (e.files || []).map((m) => m.path)));
+    const metas = [...b.income, ...b.expenses].flatMap((e) => e.files || []);
+    if (first) docs.queueAll(metas.map((m) => m.path));
     await docs.pump();
+    await docs.dotahni(metas);
   }
 
   function closeDialogs() {
@@ -1848,8 +2183,36 @@ ${missing.length ? `<p class="warn">Tyhle doklady se nepodařilo přibalit (nejs
   }
   function openIncomeTab() { tab = 'prehled'; }
 
+  /* ---------- pro Přehled a Investice ---------- */
+  const rok = (y) => { ensure(); fresh(); return yearData(y); };
+  const poRocich = () => { ensure(); fresh(); return S().start ? years().map(yearData) : []; };
+  // Kolik na daních a pojištění ještě dlužím a kolik na to mám odložené.
+  function dluhNaDanich() {
+    const Ys = poRocich();
+    const acc = D().accounts.find((a) => a.id === S().reserveAccount);
+    return {
+      ucet: acc ? acc.parent || acc.id : null,
+      dluh: Math.max(0, sum(Ys, (Y) => Math.max(0, Y.calc.celkem - Y.zaplaceno))),
+      odlozeno: Math.max(0, sum(Ys, (Y) => Y.odlozeno) - sum(Ys, (Y) => Y.zaplaceno)),
+    };
+  }
+  const kOdlozeni = () => sum(poRocich(), (Y) => Y.kOdlozeni);
+  const ukolu = () => (S().start ? B().income.filter((e) => isReceived(e) && !e.reserve && !beforeStart(e)).length : 0);
+  // Průměr z focení za posledních 12 měsíců (nebo od začátku živnosti).
+  function prumerFoceni() {
+    ensure();
+    const dnes = todayIso();
+    const [y, m, d] = dnes.split('-').map(Number);
+    const pred = `${y - 1}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    const inc = B().income.filter((e) => isReceived(e) && e.date > pred && !beforeStart(e));
+    const od = S().start && S().start > pred ? S().start : pred;
+    const mesicu = Math.max(1, (new Date(dnes) - new Date(od)) / (30.44 * 864e5));
+    return { foceniMesicne: S().start ? Math.round(sum(inc, (e) => e.amount) / mesicu) : 0, zakazka: inc.length ? Math.round(sum(inc, (e) => e.amount) / inc.length / 100) * 100 : 0 };
+  }
+
   return {
-    ensure, reconcile, render, renderRail, topbar, afterSync, closeDialogs,
+    rok, dluhNaDanich, kOdlozeni, ukolu, prumerFoceni, upcoming: () => { ensure(); fresh(); return upcoming(); },
+    ensure, reconcile, render, renderRail, topbar, afterSync, presifruj: docs.presifruj, closeDialogs,
     expenseForItem, openExpenseForItem, openIncomeTab, quickCapture,
     isBizBlock: (bl) => (D().business ? isBizBlock(bl) : false),
     active: () => !!D().business?.settings?.start,

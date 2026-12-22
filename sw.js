@@ -1,16 +1,21 @@
 // Offline běh aplikace. Soubory jdou vždy napřed ze sítě, takže nová
 // verze se projeví hned; z mezipaměti jen když síť není.
-// Data ani GitHub se tu neřeší – ty si hlídá aplikace sama.
+// Data ani GitHub se tu neřeší - ty si hlídá aplikace sama.
 
-const CACHE = 'penize-muhetwwz';
+// Při publikování k názvu přibude verze (verze.js), takže každé vydání má vlastní mezipaměť.
+const CACHE = 'penize-mxz6x5u1';
 const SHELL = [
-  './', 'index.html', 'styles.css', 'app.js', 'podnikani.js', 'dane.js', 'doklady.js', 'manifest.webmanifest',
+  './', 'index.html', 'styles.css', 'app.js', 'prehled.js', 'investice.js', 'trh.js', 'trh-vypocty.js', 'vypocty.js', 'ui.js',
+  'podnikani.js', 'sifra.js', 'dane.js', 'doklady.js', 'faktury.js', 'logo.js', 'qr.js', 'manifest.webmanifest',
   'favicon.svg', 'ikona-180.png', 'ikona-192.png', 'ikona-512.png',
-  'fonts/schibsted-latin.woff2', 'fonts/schibsted-latin-ext.woff2',
+  'fonts/manrope-latin.woff2', 'fonts/manrope-latin-ext.woff2',
+  // písmo na fakturách
+  'fonts/newsreader-latin.woff2', 'fonts/newsreader-latin-ext.woff2', 'fonts/newsreader-italic-latin.woff2', 'fonts/newsreader-italic-latin-ext.woff2',
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  // „reload“ obejde mezipaměť prohlížeče, ať se nesmíchají soubory ze dvou verzí.
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
@@ -34,7 +39,10 @@ self.addEventListener('fetch', (e) => {
         }
         return res;
       })
-      .catch(() => caches.match(e.request, { ignoreSearch: true })
-        .then((hit) => hit || caches.match('index.html'))),
+      // Napřed přesně stejná verze souboru, až pak kterákoli.
+      .catch(() => caches.match(e.request).then((hit) => hit || caches.match(e.request, { ignoreSearch: true }))
+        // Úvodní stránku vracet jen místo stránky. Místo chybějícího skriptu by
+        // ji prohlížeč zkusil spustit a aplikace by zůstala prázdná.
+        .then((hit) => hit || (e.request.mode === 'navigate' ? caches.match('index.html') : Response.error()))),
   );
 });

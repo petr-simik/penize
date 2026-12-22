@@ -1,7 +1,10 @@
 /* ============================================================
-   Přehled příjmů a výdajů – logika aplikace
+   Přehled příjmů a výdajů - logika aplikace
    ============================================================ */
-import { createBusiness } from './podnikani.js';
+import { createBusiness } from './podnikani.js?v=mxz6x5u1';
+import { createInvest } from './investice.js?v=mxz6x5u1';
+import { createPrehled } from './prehled.js?v=mxz6x5u1';
+import { klicZHesla, zasifruj, rozsifruj, jeObalka, ulozKlic, nactiKlic, zapomenKlic, SifraError, MIN_HESLO } from './sifra.js?v=mxz6x5u1';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -14,20 +17,42 @@ const czk = new Intl.NumberFormat('cs-CZ', {
 });
 const num0 = new Intl.NumberFormat('cs-CZ', { maximumFractionDigits: 0 });
 
-const fmtCzk = (n) => czk.format(Math.round(n || 0));
+const fmtCzk = (n) => czk.format(Math.round(n || 0) || 0).replace('-', '−');
 const fmtNum = (n) => (n == null ? '' : num0.format(n));
+
+/* Malá kalkulačka: + − × ÷ a závorky. Schválně vlastní, text z pole se
+   nikdy nespouští jako kód. */
+function spocti(t) {
+  let i = 0;
+  const cislo = () => {
+    if (t[i] === '-') { i++; return -cislo(); }
+    if (t[i] === '+') { i++; return cislo(); }
+    if (t[i] === '(') { i++; const v = soucet(); if (t[i++] !== ')') return NaN; return v; }
+    const m = /^(\d+\.?\d*|\.\d+)/.exec(t.slice(i));
+    if (!m) return NaN;
+    i += m[0].length;
+    return Number(m[0]);
+  };
+  const soucin = () => {
+    let v = cislo();
+    while (t[i] === '*' || t[i] === '/') { const op = t[i++]; const b = cislo(); v = op === '*' ? v * b : v / b; }
+    return v;
+  };
+  function soucet() {
+    let v = soucin();
+    while (t[i] === '+' || t[i] === '-') { const op = t[i++]; const b = soucin(); v = op === '+' ? v + b : v - b; }
+    return v;
+  }
+  const v = soucet();
+  return i === t.length && Number.isFinite(v) ? v : null;
+}
 
 function parseNum(raw) {
   if (raw == null) return null;
-  let t = String(raw).replace(/[\s  ]/g, '').replace(/kč/gi, '').replace(/,/g, '.');
+  let t = String(raw).replace(/[\s  ]/g, '').replace(/kč/gi, '').replace(/,/g, '.').replace(/−/g, '-');
   if (t === '') return null;
   // Dovolíme si počítat rovnou v poli, třeba „3500+700“.
-  if (/^[0-9+\-*/().]+$/.test(t) && /[+\-*/]/.test(t.slice(1))) {
-    try {
-      const v = Function('"use strict";return (' + t + ')')();
-      return Number.isFinite(v) ? v : null;
-    } catch { return null; }
-  }
+  if (/^[0-9+\-*/().]+$/.test(t) && /[+\-*/]/.test(t.slice(1))) return spocti(t);
   const n = Number(t);
   return Number.isFinite(n) ? n : null;
 }
@@ -42,8 +67,8 @@ function fmtRange(from, to) {
   if (!from || !to) return '';
   const [fy, fm, fd] = from.split('-').map(Number);
   // Stejný rok? Píše se jen jednou, na konci.
-  if (fy === Number(to.split('-')[0])) return `${fd}. ${fm}. – ${fmtDate(to)}`;
-  return fmtDate(from) + ' – ' + fmtDate(to);
+  if (fy === Number(to.split('-')[0])) return `${fd}. ${fm}. - ${fmtDate(to)}`;
+  return fmtDate(from) + ' - ' + fmtDate(to);
 }
 
 function addMonths(iso, months) {
@@ -147,7 +172,7 @@ const CATEGORY_HINTS = [
   [/jídl|jidl|domácn|domacn/i, 'c-cart'],
 ];
 function categoryIcon(block) {
-  if (block.icon) return block.icon;
+  if (/^[ci]-[\w-]+$/.test(block.icon || '')) return block.icon;   // jde do HTML, proto jen známý tvar
   for (const [re, icon] of CATEGORY_HINTS) if (re.test(block.name || '')) return icon;
   const g = guessIcon(block.name);
   return g === 'c-dot' ? 'c-receipt' : g;
@@ -181,9 +206,11 @@ const iconOf = (item) => item.icon || guessIcon(item.label);
    ------------------------------------------------------------ */
 let data = null;
 let activeId = null;
-let view = 'mesic';
+let view = 'uvod';
 let undoSnapshot = null;
-let biz = null;   // Podnikání (podnikani.js), založí se při startu
+let biz = null;      // Podnikání (podnikani.js), založí se při startu
+let invest = null;   // Investice, majetek a cíle (investice.js)
+let home = null;     // Přehled (prehled.js)
 
 const els = {
   rail: $('#rail'), railScrim: $('#railScrim'),
@@ -203,12 +230,11 @@ const els = {
   overviewTable: $('#overviewTable'),
   splitChart: $('#splitChart'),
   viewMesic: $('#viewMesic'), viewPrehled: $('#viewPrehled'), viewSpolecne: $('#viewSpolecne'),
-  viewPodnikani: $('#viewPodnikani'),
+  viewPodnikani: $('#viewPodnikani'), viewUvod: $('#viewUvod'), viewInvestice: $('#viewInvestice'),
   sharedPeople: $('#sharedPeople'), sharedNote: $('#sharedNote'), sharedForm: $('#sharedForm'),
   sharedList: $('#sharedList'), sharedHistory: $('#sharedHistory'),
   sharedHistorySection: $('#sharedHistorySection'), sharedSettings: $('#sharedSettings'),
   toaster: $('#toaster'),
-  ambient: $('#ambient'),
 };
 
 const period = () => data.periods.find((p) => p.id === activeId) || data.periods[0];
@@ -219,7 +245,7 @@ function accountById(id) {
 }
 function accColor(acc) {
   if (!acc) return 'var(--acc-x)';
-  // Podúčet nosí barvu rodiče – peníze jsou pořád na stejném místě,
+  // Podúčet nosí barvu rodiče - peníze jsou pořád na stejném místě,
   // jen jinak rozdělené. Odliší ho pruhování, ne jiný odstín.
   const owner = acc.parent ? (accountById(acc.parent) || acc) : acc;
   const slot = typeof owner.slot === 'number' ? owner.slot : data.accounts.indexOf(owner);
@@ -283,7 +309,7 @@ const payAmount = (it) => (showActual() && it.actual != null ? it.actual : (it.p
 const allItems = (p) => p.blocks.flatMap((b) => b.items);
 const itemsOfAccount = (p, acc) => allItems(p).filter((it) => ownerOf(accountById(it.account)) === acc);
 
-/* Balíček (split): částka na měsíc, ze které se utrácí po kouskách –
+/* Balíček (split): částka na měsíc, ze které se utrácí po kouskách -
    benzín, jídlo. Místo jednoho zaškrtnutí se zapisují útraty a hlídá
    se, kolik z balíčku zbývá. Skutečnost je u něj součet útrat. */
 const spentOf = (it) => (it.spends || []).reduce((s, x) => s + (x.amount || 0), 0);
@@ -340,7 +366,7 @@ function setPaid(item, paid) {
    Automatické platby
    Položka, která odchází sama každý měsíc ve stejný den (inkaso,
    předplatné, trvalý příkaz). V ten den se zaškrtne sama. Běží to,
-   když je aplikace otevřená, a při spuštění dožene, co zmeškala –
+   když je aplikace otevřená, a při spuštění dožene, co zmeškala -
    s datem, kdy platba opravdu odešla.
    ------------------------------------------------------------ */
 const periodOf = (item) => data.periods.find((p) => allItems(p).includes(item));
@@ -423,7 +449,7 @@ function paidTitle(item) {
   return 'Označit jako zaplacené';
 }
 
-// Kulaté zaškrtávátko – stejné v tabulce, v seznamu i na převodu.
+// Kulaté zaškrtávátko - stejné v tabulce, v seznamu i na převodu.
 function payBox() {
   const box = document.createElement('span');
   box.className = 'pay-box';
@@ -486,11 +512,17 @@ const skloneni = (n, one, few, many) => (n === 1 ? one : n >= 2 && n <= 4 ? few 
    Načtení a uložení
    ------------------------------------------------------------ */
 /* Dva způsoby, kde data bydlí:
-   – „server“: aplikace na PC, soubor data/rozpocet.json přes /api/data,
-   – „local“: webová verze (iPhone), data v úložišti prohlížeče.
+   - „server“: aplikace na PC, soubor data/rozpocet.json přes /api/data,
+   - „local“: webová verze (iPhone), data v úložišti prohlížeče.
    Nad obojím může běžet synchronizace s GitHubem (viz níž). */
 let storageMode = 'server';
-const LS_DATA = 'penize:data';
+
+/* Ukázková verze (publikovat-demo.js): smyšlená data, bez synchronizace
+   a s vlastními klíči v úložišti. Běží na stejné doméně jako opravdová
+   webová verze, takže se s jejími daty ani tokenem nesmí potkat. */
+const DEMO = window.PENIZE_DEMO || null;
+const LS_PREFIX = DEMO ? 'penize-demo:' : 'penize:';
+const LS_DATA = LS_PREFIX + 'data';
 
 function blankData() {
   return {
@@ -512,31 +544,121 @@ function readLocal() {
   } catch { return null; }
 }
 
+/* ---------- šifrování v telefonu ----------
+   Po připojení synchronizace je v telefonu všechno (rozpočet, token
+   i doklady) zašifrované heslem. Klíč žije jen v paměti otevřené aplikace. */
+let klic = null;
+let frontaZapisu = Promise.resolve();
+const sifrujeSe = () => !!klic && storageMode === 'local';
+
+async function zapisMistni(k, hodnota) {
+  const text = JSON.stringify(hodnota);
+  if (!sifrujeSe()) { localStorage.setItem(k, text); return; }
+  // Zápisy jdou po jednom, ať starší stav nepřepíše novější.
+  const prace = frontaZapisu.then(async () => localStorage.setItem(k, JSON.stringify(await zasifruj(klic, JSON.parse(text), k))));
+  frontaZapisu = prace.catch(() => {});
+  await prace;
+}
+async function ctiMistni(k) {
+  try {
+    const o = JSON.parse(localStorage.getItem(k) || 'null');
+    return jeObalka(o) ? await rozsifruj(klic, o, k) : o;
+  } catch { return null; }
+}
+
+/* Zámek: dokud nesedí heslo, není co ukázat, data jsou nečitelná. */
+function odemkni(obalka) {
+  const dlg = $('#zamek');
+  const pole = $('#zamekHeslo');
+  const chyba = $('#zamekChyba');
+  const tl = $('#zamekBtn');
+  return new Promise((resolve) => {
+    let hotovo = false;
+    dlg.addEventListener('cancel', (e) => e.preventDefault());
+    dlg.addEventListener('close', () => { if (!hotovo) dlg.showModal(); });
+    $('#zamekForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!pole.value || tl.disabled) return;
+      tl.disabled = true; tl.textContent = 'Odemykám';
+      chyba.hidden = true;
+      try {
+        const k = await klicZHesla(pole.value, obalka);
+        const out = await rozsifruj(k, obalka, LS_DATA);
+        klic = k;
+        hotovo = true;
+        pole.value = '';
+        dlg.close();
+        resolve(out);
+      } catch (err) {
+        chyba.textContent = err instanceof SifraError ? err.message : 'Odemknout se nepovedlo, zkus to znovu.';
+        chyba.hidden = false;
+        pole.select();
+      } finally { tl.disabled = false; tl.textContent = 'Odemknout'; }
+    });
+    let jisto = false;
+    $('#zamekReset').addEventListener('click', async (e) => {
+      if (!jisto) { jisto = true; e.target.textContent = 'Opravdu smazat data v tomhle telefonu'; return; }
+      for (const k of [LS_DATA, LS_SYNC, LS_BASE, LS_STASH, 'penize:doklady-nahrat', 'penize:doklady-smazat']) localStorage.removeItem(k);
+      indexedDB.deleteDatabase('penize-doklady');
+      hotovo = true;
+      location.reload();
+    });
+    dlg.showModal();
+    pole.focus();
+  });
+}
+
+// Po pěti minutách mimo aplikaci se zamkne: načte se znovu a klíč zmizí z paměti.
+const ZAMEK_PO = 5 * 60 * 1000;
+let skrytoOd = 0;
+document.addEventListener('visibilitychange', async () => {
+  if (!sifrujeSe()) return;
+  if (document.visibilityState === 'hidden') { skrytoOd = Date.now(); return; }
+  if (!skrytoOd || Date.now() - skrytoOd < ZAMEK_PO) return;
+  document.body.classList.add('is-zamykani');
+  try { if (neulozeno) await zapisMistni(LS_DATA, data); await frontaZapisu; } catch { /* zamknout se musí i tak */ }
+  location.reload();
+});
+
 async function load() {
   let loaded = null;
-  // Na GitHub Pages server z PC není – ani se na něj neptat.
-  if (!location.hostname.endsWith('github.io')) {
+  // Na počítači jsou data v souboru. Když server neběží nebo soubor nejde přečíst,
+  // nesmí se otevřít prázdná aplikace: zápisy by šly mimo soubor a nikdo by to nepoznal.
+  const naPC = !DEMO && ['localhost', '127.0.0.1'].includes(location.hostname);
+  // Na GitHub Pages server z PC není - ani se na něj neptat.
+  if (!DEMO && !location.hostname.endsWith('github.io')) {
     try {
       const res = await fetch('/api/data', { cache: 'no-store' });
       const type = res.headers.get('content-type') || '';
       if (res.ok && type.includes('json')) loaded = await res.json();
-    } catch { /* server tu není */ }
+      else if (naPC) throw new Error((type.includes('json') && (await res.json()).error) || 'Soubor s daty nejde přečíst.');
+    } catch (err) {
+      if (naPC) throw err instanceof TypeError ? new Error('Program v počítači neběží. Data jsou v pořádku na disku.') : err;
+      /* jinde: server tu není */
+    }
   }
 
   if (loaded) {
     storageMode = 'server';
   } else {
     storageMode = 'local';
-    loaded = readLocal() || blankData();
+    const ulozene = readLocal();
+    loaded = jeObalka(ulozene) ? await odemkni(ulozene) : ulozene || (DEMO ? DEMO.createData(todayIso()) : blankData());
   }
-  data = loaded;
+  if (!DEMO) {
+    syncCfg = await ctiMistni(LS_SYNC);
+    syncBase = await ctiMistni(LS_BASE);
+    if (storageMode === 'server' && syncCfg?.sifra) klic = await nactiKlic('penize');
+  }
+  serverBase = syncable(loaded);
+  data = dohnatNeulozene(loaded);
   data.settings = data.settings || {};
   if (data.settings.showActual === undefined) data.settings.showActual = true;
   if (!data.periods.length) data.periods.push(blankPeriod('Nové období', todayIso(), addMonths(todayIso(), 1)));
-  activeId = data.periods[data.periods.length - 1].id;
+  activeId = periodForDate(todayIso()).id;
 }
 
-// Místní datum – toISOString by po půlnoci ukazoval ještě včerejšek (UTC).
+// Místní datum - toISOString by po půlnoci ukazoval ještě včerejšek (UTC).
 function todayIso() {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -544,6 +666,32 @@ function todayIso() {
 
 let saveTimer = null;
 let saveInFlight = false;
+let neulozeno = false;     // v paměti je změna, která ještě není na disku
+let serverBase = null;     // poslední verze, na které jsme se se serverem shodli
+
+/* Zavřené okno nestihne počkat na server. Rozdělaná změna se proto odloží
+   do prohlížeče a při dalším spuštění se sloučí s tím, co je na disku. */
+const LS_STASH = LS_PREFIX + 'neulozeno';
+function odlozNeulozene() {
+  if (!neulozeno) return;
+  try {
+    if (storageMode === 'local') { zapisMistni(LS_DATA, data).catch(() => {}); neulozeno = false; }
+    else localStorage.setItem(LS_STASH, JSON.stringify({ base: serverBase, data: syncable(data) }));
+  } catch { /* plné úložiště */ }
+}
+function dohnatNeulozene(loaded) {
+  if (storageMode !== 'server') return loaded;
+  try {
+    const s = JSON.parse(localStorage.getItem(LS_STASH) || 'null');
+    if (!s?.data?.periods) return loaded;
+    const rev = loaded._rev;
+    const out = merge3(s.base, s.data, syncable(loaded));
+    if (rev) out._rev = rev;
+    neulozeno = !same(syncable(out), syncable(loaded));
+    if (!neulozeno) localStorage.removeItem(LS_STASH);
+    return out;
+  } catch { return loaded; }
+}
 
 function markSaving() {
   els.saveState.dataset.state = 'saving';
@@ -559,67 +707,84 @@ function save({ now = false } = {}) {
   clearTimeout(saveTimer);
   // Řádky propojené s Podnikáním se srovnají před každým uložením.
   biz?.reconcile();
+  neulozeno = true;
   markSaving();
   const run = async () => {
     if (saveInFlight) { saveTimer = setTimeout(run, 200); return; }
     saveInFlight = true;
     try {
       if (storageMode === 'local') {
-        localStorage.setItem(LS_DATA, JSON.stringify(data));
-        markSaved();
+        neulozeno = false;
+        await zapisMistni(LS_DATA, data);
+        if (!neulozeno) markSaved();
         scheduleSync();
         return;
       }
+      neulozeno = false;
+      const poslano = JSON.stringify(data);
       const res = await fetch('/api/data', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data),
+        body: poslano,
       });
 
-      // Někdo uložil dřív než my – radši načteme jeho verzi,
-      // než abychom mu práci přepsali.
+      // Jiné okno uložilo dřív než my. Obě práce se sloučí po položkách,
+      // stejně jako při synchronizaci, a uloží se znovu.
       if (res.status === 409) {
         const { current } = await res.json();
+        const cizi = syncable(current);
         closeFloating();
-        data = current;
-        if (!data.periods.some((p) => p.id === activeId)) activeId = data.periods[0]?.id;
+        data = merge3(serverBase, syncable(data), cizi);
+        data._rev = current._rev;
+        serverBase = cizi;
+        if (!data.periods.some((p) => p.id === activeId)) activeId = periodForDate(todayIso()).id;
         renderAll();
-        els.saveState.dataset.state = 'saved';
-        els.saveState.textContent = 'Načteno znovu';
-        toast('Přehled byl otevřený i jinde a změnil se tam. Načetl jsem aktuální data.');
+        if (settingsDialog.open) renderAccountEditor();
+        toast('Aplikace byla otevřená i jinde. Změny z obou míst jsem spojil.');
+        save({ now: true });
         return;
       }
 
       if (!res.ok) throw new Error((await res.json()).error || 'Uložení selhalo.');
       const { rev } = await res.json();
       if (rev) data._rev = rev;
-      markSaved();
+      serverBase = syncable(JSON.parse(poslano));
+      try { localStorage.removeItem(LS_STASH); } catch { /* nic */ }
+      if (!neulozeno) markSaved();
       scheduleSync();
     } catch (err) {
+      neulozeno = true;
       els.saveState.dataset.state = 'error';
       els.saveState.textContent = 'Neuloženo';
       toast(storageMode === 'local'
-        ? 'Uložení v telefonu selhalo – možná je plné úložiště nebo soukromý režim.'
+        ? 'Uložení v telefonu selhalo - možná je plné úložiště nebo soukromý režim.'
         : 'Uložení selhalo: ' + err.message);
     } finally {
       saveInFlight = false;
     }
   };
-  saveTimer = setTimeout(run, now ? 0 : 600);
+  saveTimer = setTimeout(run, now ? 0 : sifrujeSe() ? 100 : 400);
 }
+addEventListener('pagehide', odlozNeulozene);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') odlozNeulozene(); });
 
 /* ------------------------------------------------------------
    Synchronizace přes soukromý GitHub repozitář
    Každé zařízení má vlastní kopii dat a v repozitáři leží společná
-   verze (rozpocet.json). Při synchronizaci se tři verze – poslední
-   společná, moje a ta na GitHubu – sloučí po jednotlivých položkách,
+   verze (rozpocet.json). Při synchronizaci se tři verze - poslední
+   společná, moje a ta na GitHubu - sloučí po jednotlivých položkách,
    takže se změny z telefonu a z PC navzájem nepřepíšou.
 
-   Token a nastavení jsou jen v tomhle zařízení, nikdy v datech.
+   Na GitHub jdou data zašifrovaná heslem (sifra.js). Token a nastavení
+   jsou jen v tomhle zařízení, nikdy v datech.
    ------------------------------------------------------------ */
-const LS_SYNC = 'penize:sync';        // { repo, token }
-const LS_BASE = 'penize:sync-base';   // { sha, json } – poslední společná verze
-const SYNC_FILE = 'rozpocet.json';
+const LS_SYNC = LS_PREFIX + 'sync';        // { repo, token, sifra }
+const LS_BASE = LS_PREFIX + 'sync-base';   // { sha, json } - poslední společná verze
+const SYNC_FILE = 'rozpocet.sifra.json';
+const SYNC_FILE_STARY = 'rozpocet.json';   // připojení z doby před šifrováním
+const UCEL_SYNC = 'synchronizace';
+let syncCfg = null;    // co je v LS_SYNC a LS_BASE, načte se při startu
+let syncBase = null;
 
 const syncState = { status: 'off', at: null, error: '' };
 let syncing = false;
@@ -627,16 +792,12 @@ let syncAgain = false;
 let syncTimer = null;
 
 function syncConfig() {
-  try {
-    const c = JSON.parse(localStorage.getItem(LS_SYNC) || 'null');
-    return c && c.repo && c.token ? c : null;
-  } catch { return null; }
+  return !DEMO && syncCfg?.repo && syncCfg.token ? syncCfg : null;
 }
-function readBase() {
-  try { return JSON.parse(localStorage.getItem(LS_BASE) || 'null'); } catch { return null; }
-}
+const readBase = () => syncBase;
 function writeBase(sha, json) {
-  try { localStorage.setItem(LS_BASE, JSON.stringify({ sha, json })); } catch { /* nevejde se – příště se sloučí znovu */ }
+  syncBase = { sha, json: clone(json) };
+  zapisMistni(LS_BASE, syncBase).catch(() => { /* nevejde se - příště se sloučí znovu */ });
 }
 
 // JSON se seřazenými klíči, ať stejná data vypadají stejně bez ohledu na pořadí.
@@ -655,7 +816,7 @@ const idList = (a) => Array.isArray(a) && a.length > 0 && a.every((x) => isPlain
 
 /* Tříbodové sloučení. b = společný předek, l = moje, r = GitHub.
    Co změnila jen jedna strana, vyhrává ta strana. Když obě změnily
-   totéž číslo nebo text, vyhraje tohle zařízení – je to změna, kterou
+   totéž číslo nebo text, vyhraje tohle zařízení - je to změna, kterou
    člověk právě udělal a vidí. undefined = klíč neexistuje. */
 function merge3(b, l, r) {
   if (same(l, r)) return l;
@@ -717,16 +878,16 @@ class SyncError extends Error {
   constructor(message, code) { super(message); this.code = code; }
 }
 
-async function gh(cfg, method, body) {
+async function gh(cfg, method, body, accept = 'application/vnd.github+json') {
   let res;
   try {
     // cfg.api jen pro testování proti náhradnímu serveru.
-    res = await fetch(`${cfg.api || 'https://api.github.com'}/repos/${cfg.repo}/contents/${SYNC_FILE}`, {
+    res = await fetch(`${cfg.api || 'https://api.github.com'}/repos/${cfg.repo}/contents/${cfg.sifra ? SYNC_FILE : SYNC_FILE_STARY}`, {
       method,
       cache: 'no-store',
       headers: {
         Authorization: `Bearer ${cfg.token}`,
-        Accept: 'application/vnd.github+json',
+        Accept: accept,
         'X-GitHub-Api-Version': '2022-11-28',
         ...(body ? { 'Content-Type': 'application/json' } : {}),
       },
@@ -736,7 +897,7 @@ async function gh(cfg, method, body) {
     throw new SyncError('Bez připojení k internetu.', 'offline');
   }
   if (res.status === 404 && method === 'GET') return null;
-  if (res.status === 401) throw new SyncError('GitHub odmítl token – je neplatný nebo mu vypršela platnost.', 'auth');
+  if (res.status === 401) throw new SyncError('GitHub odmítl token - je neplatný nebo mu vypršela platnost.', 'auth');
   if (res.status === 403) throw new SyncError('Token nemá oprávnění zapisovat do repozitáře.', 'auth');
   if (res.status === 404) throw new SyncError('Repozitář nenalezen. Zkontroluj název a že token k němu má přístup.', 'auth');
   if (res.status === 409 || res.status === 422) throw new SyncError('Na GitHubu se to mezitím změnilo.', 'conflict');
@@ -747,15 +908,45 @@ async function gh(cfg, method, body) {
 async function remoteGet(cfg) {
   const j = await gh(cfg, 'GET');
   if (!j) return null;
-  return { sha: j.sha, json: JSON.parse(b64decode(j.content)) };
+  const obsah = await obsahSouboru(cfg, j);
+  if (!cfg.sifra) return { sha: j.sha, json: overData(obsah) };
+  let json;
+  try { json = await rozsifruj(klic, obsah, UCEL_SYNC); }
+  catch { throw new SyncError('Data na GitHubu nejdou přečíst: mají jiné heslo, nebo je někdo změnil. V tomhle zařízení zůstalo všechno, jak bylo.', 'auth'); }
+  return { sha: j.sha, json: overData(json) };
+}
+// Neúplný soubor by po převzetí rozbil aplikaci i místní data.
+function overData(json) {
+  if (!Array.isArray(json?.periods) || !Array.isArray(json?.accounts)) throw new SyncError('Soubor na GitHubu není úplný, data z něj neberu.', 'auth');
+  return json;
+}
+// Soubor nad 1 MB vrací GitHub bez obsahu, ten se pak stáhne zvlášť.
+async function obsahSouboru(cfg, j) {
+  return j.content ? JSON.parse(b64decode(j.content)) : gh(cfg, 'GET', null, 'application/vnd.github.raw+json');
 }
 async function remotePut(cfg, json, sha) {
+  const obsah = cfg.sifra ? JSON.stringify(await zasifruj(klic, json, UCEL_SYNC)) : JSON.stringify(json, null, 2) + '\n';
   const j = await gh(cfg, 'PUT', {
     message: `Rozpočet ${new Date().toLocaleString('cs-CZ')} (${storageMode === 'server' ? 'PC' : 'telefon'})`,
-    content: b64encode(JSON.stringify(json, null, 2) + '\n'),
+    content: b64encode(obsah),
     ...(sha ? { sha } : {}),
   });
   return j.content.sha;
+}
+
+/* Finance nesmí skončit ve veřejném repozitáři. Ověří se při připojení
+   a pak při každém spuštění, dřív než cokoliv odejde. */
+let soukromyOveren = '';
+async function overSoukromy(cfg) {
+  if (soukromyOveren === cfg.repo) return;
+  let res;
+  try {
+    res = await fetch(`${cfg.api || 'https://api.github.com'}/repos/${cfg.repo}`, { cache: 'no-store', headers: { Authorization: `Bearer ${cfg.token}`, Accept: 'application/vnd.github+json' } });
+  } catch { throw new SyncError('Bez připojení k internetu.', 'offline'); }
+  if (res.status === 401) throw new SyncError('GitHub odmítl token - je neplatný nebo mu vypršela platnost.', 'auth');
+  if (!res.ok) throw new SyncError('Repozitář nenalezen. Zkontroluj název a že token k němu má přístup.', 'auth');
+  if ((await res.json()).private !== true) throw new SyncError('Repozitář je veřejný, data do něj neposílám. Přepni ho na GitHubu na soukromý.', 'auth');
+  soukromyOveren = cfg.repo;
 }
 
 /* ---------- průběh ---------- */
@@ -778,7 +969,7 @@ function paintSyncState() {
     off: '',
     busy: 'Synchronizuji…',
     ok: `Synchronizováno ${t}`,
-    offline: 'Offline – pošle se později',
+    offline: 'Offline - pošle se později',
     error: 'Synchronizace selhala',
   }[syncState.status] || '';
   if (els.syncBadge) {
@@ -794,7 +985,7 @@ function paintSyncState() {
   if (s) s.textContent = syncState.error || text || 'Nepřipojeno';
 }
 
-// Data z GitHubu do tohoto zařízení – bez dalšího odeslání zpátky.
+// Data z GitHubu do tohoto zařízení - bez dalšího odeslání zpátky.
 async function applySynced(json) {
   closeFloating();
   const rev = data._rev;
@@ -802,33 +993,43 @@ async function applySynced(json) {
   if (rev) data._rev = rev;
   data.settings = data.settings || {};
   if (!data.periods.length) data.periods.push(blankPeriod('Nové období', todayIso(), addMonths(todayIso(), 1)));
-  if (!data.periods.some((p) => p.id === activeId)) activeId = data.periods[data.periods.length - 1].id;
-  applyTheme(data.settings.theme || 'system');
+  if (!data.periods.some((p) => p.id === activeId)) activeId = periodForDate(todayIso()).id;
+  applyTheme(data.settings.theme || 'dark');
   els.actualToggle.checked = showActual();
   renderAll();
+  if (settingsDialog.open) renderAccountEditor();   // řádky držely starou kopii účtů
+  neulozeno = true;   // dokud to není na disku, nesmí se zapsat společná verze
   if (storageMode === 'local') {
-    try { localStorage.setItem(LS_DATA, JSON.stringify(data)); } catch { /* další uložení to dožene */ }
+    try { await zapisMistni(LS_DATA, data); neulozeno = false; }
+    catch { throw new SyncError('Stažené změny se do telefonu nepodařilo uložit, možná je plný.', 'http'); }
   } else {
     const res = await fetch('/api/data', {
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
     });
-    if (res.ok) { const { rev: r } = await res.json(); if (r) data._rev = r; }
-    else if (res.status === 409) { syncAgain = true; }
+    if (res.ok) { const { rev: r } = await res.json(); if (r) data._rev = r; serverBase = syncable(json); neulozeno = false; }
+    else if (res.status === 409) save({ now: true });
+    else throw new SyncError('Stažené změny se nepodařilo uložit na disk.', 'http');
   }
 }
 
-const hasContent = (d) => d.periods.some((p) => p.income.length || p.blocks.some((b) => b.items.length))
+// Rozepsaný formulář drží záznam, který by synchronizace vyměnila pod rukama.
+const rozepsano = () => !!$('dialog[open]:not(#settingsDialog)');
+
+const hasContent = (d) => !!d.invest?.ucty?.some((u) => u.zustatek != null) || d.periods.some((p) => p.income.length || p.blocks.some((b) => b.items.length))
   || !!(d.business && ((d.business.income || []).length || (d.business.expenses || []).length));
 
 async function syncNow({ firstChoice = null } = {}) {
   const cfg = syncConfig();
   if (!cfg) { setSyncState('off'); return; }
+  if (cfg.sifra && !klic) { setSyncState('error', 'Chybí heslo k šifrování. Dej Odpojit a připoj se znovu.'); return; }
   if (syncing) { syncAgain = true; return; }
   // Rozepsané uložení nejdřív doběhne.
   if (saveInFlight || els.saveState.dataset.state === 'saving') { scheduleSync(800); return; }
+  if (rozepsano()) { scheduleSync(3000); return; }
   syncing = true;
   setSyncState('busy');
   try {
+    await overSoukromy(cfg);
     for (let attempt = 0; attempt < 3; attempt++) {
       const local = syncable(data);
       const localStr = stable(local);
@@ -852,18 +1053,20 @@ async function syncNow({ firstChoice = null } = {}) {
         result = merge3(base.json, local, remote.json);   // změnilo se i jinde
       }
 
+      let sha = remote?.sha;
       try {
-        if (!remote || !same(result, remote.json)) writeBase(await remotePut(cfg, result, remote?.sha), result);
-        else writeBase(remote.sha, remote.json);
+        if (!remote || !same(result, remote.json)) sha = await remotePut(cfg, result, sha);
       } catch (err) {
-        if (err.code === 'conflict') continue;            // někdo byl rychlejší – znovu
+        if (err.code === 'conflict') continue;            // někdo byl rychlejší - znovu
         throw err;
       }
 
-      if (stable(result) !== localStr) {
-        if (stable(syncable(data)) === localStr) await applySynced(result);
-        else syncAgain = true;                            // mezitím další úprava – sloučí se v dalším kole
-      }
+      // Společná verze se zapíše, až když ji tohle zařízení opravdu má. Jinak
+      // by další kolo bralo cizí změny jako smazané a poslalo je pryč.
+      const zapisBase = () => { if (!neulozeno) writeBase(sha, result); };
+      if (stable(result) === localStr) zapisBase();
+      else if (stable(syncable(data)) === localStr && !rozepsano()) { await applySynced(result); zapisBase(); }
+      else syncAgain = true;                              // mezitím další úprava - sloučí se v dalším kole
       setSyncState('ok');
       // Doklady z podnikání jdou až po datech, ať se commity nepřetahují.
       biz?.afterSync().catch(() => {});
@@ -892,7 +1095,11 @@ function askFirstSync() {
 }
 
 function disconnectSync(quiet = false) {
-  try { localStorage.removeItem(LS_SYNC); localStorage.removeItem(LS_BASE); } catch { /* nic */ }
+  syncCfg = null;
+  syncBase = null;
+  // Klíč v telefonu zůstává, uložená data jsou jím dál zamčená.
+  if (storageMode === 'server') { klic = null; zapomenKlic('penize'); }
+  frontaZapisu.then(() => { if (!syncCfg) { localStorage.removeItem(LS_SYNC); localStorage.removeItem(LS_BASE); } });
   setSyncState('off');
   renderSyncSettings();
   if (!quiet) toast('Synchronizace v tomhle zařízení vypnutá. Data zůstala.');
@@ -905,6 +1112,8 @@ function renderSyncSettings() {
   $('#syncForm').hidden = !!cfg;
   $('#syncConnected').hidden = !cfg;
   if (cfg) $('#syncRepoName').textContent = cfg.repo;
+  $('#syncPlain').hidden = !cfg || !!cfg.sifra;
+  $('#syncLocked').hidden = !cfg?.sifra;
   paintSyncState();
 }
 
@@ -932,7 +1141,7 @@ function snapshot() { undoSnapshot = clone(data); }
 function undo() {
   if (!undoSnapshot) return;
   closeFloating();   // okénka drží odkazy na položky, které se teď vymění
-  // Verze pro server se nevrací – jinak by uložení odmítl jako zastaralé.
+  // Verze pro server se nevrací - jinak by uložení odmítl jako zastaralé.
   const rev = data._rev;
   data = undoSnapshot;
   if (rev) data._rev = rev;
@@ -943,11 +1152,14 @@ function undo() {
 }
 
 /* ------------------------------------------------------------
-   Vykreslení – levý panel a hlavička
+   Vykreslení - levý panel a hlavička
    ------------------------------------------------------------ */
 function renderRail() {
   // V Podnikání jsou vlevo roky místo období.
   $('#obdobiTitle').textContent = view === 'podnikani' ? 'Roky' : 'Období';
+  $('#railPeriods').hidden = !['mesic', 'podnikani', 'prehled'].includes(view);
+  $('#newPeriodBtn').hidden = !['mesic', 'prehled'].includes(view);
+  renderOdznaky();
   if (view === 'podnikani') { biz.renderRail(els.periodList); return; }
   els.periodList.replaceChildren(...data.periods.map((p) => {
     const li = document.createElement('li');
@@ -971,6 +1183,15 @@ function renderRail() {
   }));
 }
 
+// Čísla u položek nabídky: kolik věcí tam na mě čeká.
+function renderOdznaky() {
+  const nastav = (id, n) => { const b = $(id); b.hidden = !n; b.textContent = n || ''; };
+  const pay = payStats(allItems(periodForDate(todayIso())));
+  nastav('#odznakMesic', pay.n - pay.nPaid);
+  nastav('#odznakPodnikani', biz.ukolu());
+  nastav('#odznakSpolecne', [...balances().values()].filter((b) => Math.abs(b.amount) >= 1).length);
+}
+
 function renderTopbar() {
   const p = period();
   const prehled = view !== 'mesic';
@@ -978,8 +1199,8 @@ function renderTopbar() {
   if (view === 'spolecne') {
     els.periodName.textContent = 'Společné nákupy';
     els.periodRange.textContent = people().map((x) => x.name).join(', ');
-  } else if (view === 'podnikani') {
-    const t = biz.topbar();
+  } else if (['podnikani', 'investice', 'uvod'].includes(view)) {
+    const t = { podnikani: biz, investice: invest, uvod: home }[view].topbar();
     els.periodName.textContent = t.title;
     els.periodRange.textContent = t.sub;
   } else if (prehled) {
@@ -993,7 +1214,7 @@ function renderTopbar() {
 
   const bal = sumIncome(p, 'plan') - sumExpenses(p, 'plan');
   els.topbarBalance.textContent = fmtCzk(bal);
-  els.topbarBalance.style.color = bal < 0 ? 'var(--negative)' : '';
+  els.topbarBalance.classList.toggle('is-down', bal < 0);
 
   // U tabulek dole je souhrn plateb daleko, tak ho lišta nese s sebou.
   const pay = payStats(allItems(p));
@@ -1006,7 +1227,7 @@ function renderTopbar() {
 }
 
 /* ------------------------------------------------------------
-   Vykreslení – hrdina: kam poslat peníze
+   Vykreslení - hrdina: kam poslat peníze
    ------------------------------------------------------------ */
 function renderSlabs() {
   const p = period();
@@ -1027,7 +1248,7 @@ function renderSlabs() {
     const kids = childrenOf(a.id).filter((c) => (plan.get(c.id) || 0) > 0);
 
     const card = document.createElement('article');
-    card.className = 'slab glass';
+    card.className = 'slab';
     card.style.setProperty('--tint', accColor(a));
 
     const top = document.createElement('div');
@@ -1058,7 +1279,7 @@ function renderSlabs() {
     card.append(top, amount, note, bar);
 
     // Převod se posílá najednou, tak se najednou i odškrtne. Balíčky
-    // ne – poslat peníze na účet neznamená, že je benzín projetý.
+    // ne - poslat peníze na účet neznamená, že je benzín projetý.
     const items = itemsOfAccount(p, a).filter((it) => !it.split);
     const budgets = itemsOfAccount(p, a).filter((it) => it.split && isPayable(it) && !isDone(it));
     const pay = payStats(items);
@@ -1114,24 +1335,11 @@ function renderSlabs() {
     return card;
   }));
 
-  paintAmbient(plan, total);
 }
 
-function paintAmbient(map, total) {
-  const blobs = $$('.blob', els.ambient);
-  topAccounts().slice(0, 3).forEach((a, idx) => {
-    const blob = blobs[idx];
-    if (!blob) return;
-    const share = total ? accountTotal(map, a) / total : 1 / 3;
-    const size = 16 + share * 30; // vw
-    blob.style.width = size + 'vw';
-    blob.style.height = size + 'vw';
-    blob.style.left = (idx === 0 ? -6 : idx === 1 ? 42 : 72) + share * 6 + 'vw';
-  });
-}
 
 /* ------------------------------------------------------------
-   Vykreslení – souhrnná čísla
+   Vykreslení - souhrnná čísla
    ------------------------------------------------------------ */
 function figure(label, value, { hero = false, sub = '', negative = false } = {}) {
   const wrap = document.createElement('div');
@@ -1168,7 +1376,7 @@ function renderFigures() {
       negative: bal < 0,
       sub: anyActual ? `skutečně ${fmtCzk(inAct - outAct)}` : '',
     }),
-    figure('Utraceno z příjmů', inPlan ? Math.round((outPlan / inPlan) * 100) + ' %' : '—', {
+    figure('Utraceno z příjmů', inPlan ? Math.round((outPlan / inPlan) * 100) + ' %' : '-', {
       sub: anyActual && inAct ? `skutečně ${Math.round((outAct / inAct) * 100)} %` : '',
     }),
   );
@@ -1184,7 +1392,7 @@ function renderFigures() {
 }
 
 /* ------------------------------------------------------------
-   Vykreslení – platby
+   Vykreslení - platby
    ------------------------------------------------------------ */
 function renderPay() {
   const p = period();
@@ -1224,12 +1432,12 @@ function renderPay() {
       sub: subParts.length ? `z toho ${subParts.join(', ')}` : '',
     }),
     figure('Zaplaceno', fmtCzk(s.paid), { sub: s.total ? `z ${fmtCzk(s.total)}` : '' }),
-    figure('Položky', s.n ? `${s.nPaid} z ${s.n}` : '—', { sub: 'zaplacené' }),
+    figure('Položky', s.n ? `${s.nPaid} z ${s.n}` : '-', { sub: 'zaplacené' }),
   );
 
   els.payStats.replaceChildren(figs, meter, cap);
 
-  // Seznam toho, co ještě zbývá – po účtech, ať je vidět, odkud platit.
+  // Seznam toho, co ještě zbývá - po účtech, ať je vidět, odkud platit.
   const groups = topAccounts().map((a) => {
     const open = itemsOfAccount(p, a).filter((it) => isPayable(it) && !isDone(it));
     if (!open.length) return null;
@@ -1324,7 +1532,7 @@ function renderPay() {
 }
 
 /* ------------------------------------------------------------
-   Vykreslení – tabulky
+   Vykreslení - tabulky
    ------------------------------------------------------------ */
 function amountCell(item, field, label, onChange) {
   const td = document.createElement('td');
@@ -1335,8 +1543,8 @@ function amountCell(item, field, label, onChange) {
   input.inputMode = 'decimal';
   input.className = 'cell-input num';
   input.value = fmtNum(item[field]);
-  input.placeholder = field === 'actual' ? '—' : '0';
-  input.setAttribute('aria-label', `${label} – ${item.label || 'položka'}`);
+  input.placeholder = field === 'actual' ? '-' : '0';
+  input.setAttribute('aria-label', `${label} - ${item.label || 'položka'}`);
   if (item[field] == null) input.dataset.empty = '1';
 
   // Skutečnost balíčku je součet útrat, ručně se nepřepisuje.
@@ -1374,7 +1582,7 @@ function diffCell(item, kind) {
   const span = document.createElement('span');
   span.className = 'diff';
   const update = () => {
-    if (item.actual == null) { span.textContent = '—'; span.className = 'diff'; return; }
+    if (item.actual == null) { span.textContent = '-'; span.className = 'diff'; return; }
     const d = item.actual - (item.plan ?? 0);
     span.textContent = (d > 0 ? '+' : '') + fmtCzk(d);
     const bad = kind === 'expense' ? d > 0 : d < 0;
@@ -1429,7 +1637,7 @@ function labelCell(item, onChange, placeholder = 'Název položky', onPaid = nul
     const box = document.createElement('input');
     box.type = 'checkbox';
     box.checked = !!item.paid;
-    box.setAttribute('aria-label', `Zaplaceno – ${item.label || 'položka'}`);
+    box.setAttribute('aria-label', `Zaplaceno - ${item.label || 'položka'}`);
     box.addEventListener('change', () => {
       setPaid(item, box.checked);
       check.title = paidTitle(item);
@@ -1444,8 +1652,8 @@ function labelCell(item, onChange, placeholder = 'Název položky', onPaid = nul
       autoTag.innerHTML = '<svg class="ico" aria-hidden="true"><use href="#i-repeat"></use></svg>';
       autoTag.append(`${item.auto.day}.`);
       autoTag.title = item.autoSkip
-        ? `Automatická platba ${item.auto.day}. v měsíci – v tomhle období jsi ji odškrtl ručně, sama se už nezaškrtne.`
-        : `Automatická platba – zaškrtne se sama ${item.auto.day}. v měsíci. Změníš přes ⋯.`;
+        ? `Automatická platba ${item.auto.day}. v měsíci - v tomhle období jsi ji odškrtl ručně, sama se už nezaškrtne.`
+        : `Automatická platba - zaškrtne se sama ${item.auto.day}. v měsíci. Změníš přes ⋯.`;
       autoTag.setAttribute('aria-label', autoTag.title);
       autoTag.setAttribute('role', 'img');
     }
@@ -1516,7 +1724,7 @@ let pickerOpener = null;
 
 function buildPicker() {
   picker = document.createElement('div');
-  picker.className = 'icon-picker glass';
+  picker.className = 'icon-picker';
   picker.setAttribute('popover', 'auto');
   picker.setAttribute('role', 'dialog');
   picker.setAttribute('aria-label', 'Výběr ikony');
@@ -1584,7 +1792,7 @@ let spendOpenerSel = null;
 
 function buildSpendPop() {
   spendPop = document.createElement('div');
-  spendPop.className = 'spend-pop glass';
+  spendPop.className = 'spend-pop';
   spendPop.setAttribute('popover', 'auto');
   spendPop.setAttribute('role', 'dialog');
   spendPop.setAttribute('aria-labelledby', 'spendTitle');
@@ -1663,7 +1871,7 @@ function renderSpendPop() {
       : pair(it.closed ? 'Uzavřeno, nevyčerpáno' : 'Zbývá', fmtCzk(left), 'is-main'),
   );
 
-  // Zápis nové útraty – Enter stačí, počítat jde i tady („450+320“).
+  // Zápis nové útraty - Enter stačí, počítat jde i tady („450+320“).
   const form = document.createElement('form');
   form.className = 'spend-add';
   const input = document.createElement('input');
@@ -1672,7 +1880,7 @@ function renderSpendPop() {
   input.className = 'spend-input';
   input.placeholder = 'Kolik jsi utratil?';
   input.autocomplete = 'off';
-  input.setAttribute('aria-label', `Nová útrata – ${it.label || 'balíček'}`);
+  input.setAttribute('aria-label', `Nová útrata - ${it.label || 'balíček'}`);
   const add = document.createElement('button');
   add.type = 'submit';
   add.className = 'btn btn-primary spend-add-btn';
@@ -1680,7 +1888,7 @@ function renderSpendPop() {
   form.append(input, add);
 
   // Společný nákup: zapíše se celý do Společných, sem jen můj podíl.
-  // Volba se pamatuje u položky – Potraviny bývají společné pořád.
+  // Volba se pamatuje u položky - Potraviny bývají společné pořád.
   ensureShared();
   const shareBox = document.createElement('div');
   shareBox.className = 'spend-share';
@@ -1744,7 +1952,7 @@ function renderSpendPop() {
       };
       shared().entries.unshift(entry);
       linkEntrySpend(entry);
-      toast(`Společný nákup přidán – od ostatních vybereš ${fmtCzk(amount - entry.shares[meId()])}.`);
+      toast(`Společný nákup přidán - od ostatních vybereš ${fmtCzk(amount - entry.shares[meId()])}.`);
     } else {
       it.spends = it.spends || [];
       it.spends.unshift({ id: uid(), amount, date: todayIso() });
@@ -1831,7 +2039,7 @@ let rowMenuOpener = null;
 function openRowMenu(anchor, item, { block, onMove, onSplit, onAuto, onDelete, onBiz }) {
   if (!rowMenu) {
     rowMenu = document.createElement('div');
-    rowMenu.className = 'row-menu glass';
+    rowMenu.className = 'row-menu';
     rowMenu.setAttribute('popover', 'auto');
     rowMenu.setAttribute('role', 'menu');
     rowMenu.addEventListener('toggle', (e) => {
@@ -1851,7 +2059,7 @@ function openRowMenu(anchor, item, { block, onMove, onSplit, onAuto, onDelete, o
   rowMenu.setAttribute('role', 'menu');
   rowMenu.removeAttribute('aria-label');
 
-  // Automatická platba – jen u plateb najednou, balíček neodchází v jeden den.
+  // Automatická platba - jen u plateb najednou, balíček neodchází v jeden den.
   let auto = null;
   if (!item.split) {
     auto = document.createElement('button');
@@ -1878,7 +2086,7 @@ function openRowMenu(anchor, item, { block, onMove, onSplit, onAuto, onDelete, o
   split.innerHTML =
     '<span class="menu-mark" aria-hidden="true"><svg class="ico"><use href="#i-check"></use></svg></span>'
     + '<span class="menu-text"><b>Platit po částech</b>'
-    + '<em>Balíček, ze kterého utrácíš postupně – benzín, jídlo.</em></span>';
+    + '<em>Balíček, ze kterého utrácíš postupně - benzín, jídlo.</em></span>';
   split.addEventListener('click', () => { rowMenu.hidePopover(); onSplit(); });
 
   // Kategorie Podnikání: zaplacený výdaj se zapíše i do záložky Podnikání.
@@ -1904,7 +2112,7 @@ function openRowMenu(anchor, item, { block, onMove, onSplit, onAuto, onDelete, o
     + '<span class="menu-text"><b>Smazat položku</b></span>';
   del.addEventListener('click', () => { rowMenu.hidePopover(); onDelete(); });
 
-  // Přesun do jiné kategorie – jen ikona a název, ať je seznam krátký.
+  // Přesun do jiné kategorie - jen ikona a název, ať je seznam krátký.
   const moveHead = document.createElement('p');
   moveHead.className = 'menu-label';
   moveHead.textContent = 'Přesunout do';
@@ -1931,11 +2139,11 @@ function openRowMenu(anchor, item, { block, onMove, onSplit, onAuto, onDelete, o
   (auto || split).focus();
 }
 
-// Nastavení automatické platby – ve stejném okénku, místo menu.
+// Nastavení automatické platby - ve stejném okénku, místo menu.
 function showAutoForm(anchor, item, onAuto) {
   const p = periodOf(item) || period();
   rowMenu.setAttribute('role', 'dialog');
-  rowMenu.setAttribute('aria-label', `Automatická platba – ${item.label || 'položka'}`);
+  rowMenu.setAttribute('aria-label', `Automatická platba - ${item.label || 'položka'}`);
 
   const form = el('form', 'auto-form');
   const head = el('div', 'auto-head');
@@ -1965,10 +2173,10 @@ function showAutoForm(anchor, item, onAuto) {
     next.textContent = item.paid
       ? `V ${p.name} už je zaplacená. Příště se zaškrtne sama.`
       : n > 0
-        ? `V ${p.name} odejde ${fmtDate(due)} – za ${n} ${skloneni(n, 'den', 'dny', 'dní')}.`
+        ? `V ${p.name} odejde ${fmtDate(due)} - za ${n} ${skloneni(n, 'den', 'dny', 'dní')}.`
         : n === 0
-          ? `Odchází dnes (${fmtDate(due)}) – zaškrtne se hned.`
-          : `${fmtDate(due)} už byl – zaškrtne se hned s tímhle datem.`;
+          ? `Odchází dnes (${fmtDate(due)}) - zaškrtne se hned.`
+          : `${fmtDate(due)} už byl - zaškrtne se hned s tímhle datem.`;
   };
 
   const foot = el('div', 'auto-foot');
@@ -2057,7 +2265,7 @@ function tableShell(headers) {
 /* ------------------------------------------------------------
    Řádky, které počítá Podnikání
    V měsíci se jen ukazují, mění se v záložce Podnikání. Zaškrtnout
-   „odloženo“ jde i tady – přepíše se to do Podnikání.
+   „odloženo“ jde i tady - přepíše se to do Podnikání.
    ------------------------------------------------------------ */
 function openBusiness() {
   setView('podnikani');
@@ -2073,7 +2281,7 @@ function derivedCell(value, label) {
   input.readOnly = true;
   input.tabIndex = -1;
   input.value = fmtNum(value);
-  input.placeholder = '–';
+  input.placeholder = '-';
   input.title = 'Počítá se v Podnikání';
   input.setAttribute('aria-label', `${label}, počítá se v Podnikání`);
   td.append(input);
@@ -2119,7 +2327,7 @@ function linkedExpenseRow(item, sa) {
   const box = el('input');
   box.type = 'checkbox';
   box.checked = !!item.paid;
-  box.setAttribute('aria-label', `Odloženo – ${item.label}`);
+  box.setAttribute('aria-label', `Odloženo - ${item.label}`);
   box.addEventListener('change', () => {
     snapshot();
     setPaid(item, box.checked);
@@ -2135,7 +2343,7 @@ function linkedExpenseRow(item, sa) {
 
   const accTd = el('td', 'cell-acc');
   accTd.dataset.label = 'Kam';
-  accTd.append(el('span', 'linked-acc', acc ? accountLabel(acc) : '–'));
+  accTd.append(el('span', 'linked-acc', acc ? accountLabel(acc) : '-'));
 
   tr.append(tintTd, td, accTd, derivedCell(item.plan, 'Plán'));
   if (sa) tr.append(derivedCell(item.actual, 'Skutečnost'), diffCell(item, 'expense'));
@@ -2188,7 +2396,7 @@ function renderIncome() {
       { text: 'Celkem příjmy', cls: 'total-label' },
       { text: fmtCzk(sumIncome(p, 'plan')), num: true },
       ...(sa ? [
-        { text: hasAnyActual(p) ? fmtCzk(sumIncome(p, 'actual')) : '—', num: true },
+        { text: hasAnyActual(p) ? fmtCzk(sumIncome(p, 'actual')) : '-', num: true },
         { text: '', num: true },
       ] : []),
       { text: '' },
@@ -2267,7 +2475,7 @@ function renderBlocks() {
       renderCategories(); save();
     });
 
-    // Druh kategorie – nenápadně hned za názvem, jako podtitul.
+    // Druh kategorie - nenápadně hned za názvem, jako podtitul.
     const kind = document.createElement('select');
     kind.className = 'kind-select';
     kind.setAttribute('aria-label', `Druh kategorie ${block.name}`);
@@ -2387,7 +2595,7 @@ function renderBlocks() {
       labelTd = labelCell(item, onChange, 'Např. Potraviny', () => { markRow(); refreshAll(); });
       tr.append(labelTd);
 
-      // Zaplacený výdaj z kategorie Podnikání je zapsaný i v Podnikání – chce doklad.
+      // Zaplacený výdaj z kategorie Podnikání je zapsaný i v Podnikání - chce doklad.
       const bizExpense = bizBlock && !item.split && biz.expenseForItem(item.id);
       if (bizExpense) {
         const has = (bizExpense.files || []).length;
@@ -2475,7 +2683,7 @@ function renderBlocks() {
         { text: '' },
         { text: fmtCzk(sumBlock(block, 'plan')), num: true },
         ...(sa ? [
-          { text: block.items.some((i) => i.actual != null) ? fmtCzk(sumBlock(block, 'actual')) : '—', num: true },
+          { text: block.items.some((i) => i.actual != null) ? fmtCzk(sumBlock(block, 'actual')) : '-', num: true },
           { text: '', num: true },
         ] : []),
         { text: '' },
@@ -2533,9 +2741,9 @@ function renderBlocks() {
 }
 
 /* ------------------------------------------------------------
-   Vykreslení – kategorie
+   Vykreslení - kategorie
    Seřazené podle částky, ať je hned vidět, kam jdou peníze.
-   Pruhy jsou v barvě textu – barvy patří účtům.
+   Pruhy jsou v barvě textu - barvy patří účtům.
    ------------------------------------------------------------ */
 const pctOf = (part, whole) => (whole ? Math.round((part / whole) * 100) : 0);
 
@@ -2635,7 +2843,7 @@ function renderCategories() {
 
     const pct = document.createElement('span');
     pct.className = 'cat-pct';
-    pct.textContent = sum ? `${pctOf(sum, total)} %` : '—';
+    pct.textContent = sum ? `${pctOf(sum, total)} %` : '-';
 
     btn.append(icon, name, track, amount, pct);
     btn.addEventListener('click', () => {
@@ -2666,7 +2874,7 @@ function renderCategories() {
 }
 
 /* ------------------------------------------------------------
-   Vykreslení – přehled všech období
+   Vykreslení - přehled všech období
    ------------------------------------------------------------ */
 function renderOverview() {
   const headers = [
@@ -2719,7 +2927,7 @@ function renderOverview() {
     pct.className = 'num';
     pct.style.padding = '12px';
     pct.dataset.label = 'Utraceno';
-    pct.textContent = inc ? Math.round((out / inc) * 100) + ' %' : '—';
+    pct.textContent = inc ? Math.round((out / inc) * 100) + ' %' : '-';
     tr.append(pct);
 
     // Ať v minulém měsíci nezůstane nic zapomenutého.
@@ -2728,7 +2936,7 @@ function renderOverview() {
     left.className = 'num';
     left.style.padding = '12px';
     left.dataset.label = 'Nezaplaceno';
-    left.textContent = !s.n ? '—' : s.done ? 'nic' : fmtCzk(s.left);
+    left.textContent = !s.n ? '-' : s.done ? 'nic' : fmtCzk(s.left);
     if (!s.done && s.n) left.style.fontWeight = '600';
     else left.style.color = 'var(--ink-3)';
     tr.append(left);
@@ -2803,11 +3011,11 @@ function renderSplit() {
 
 /* ------------------------------------------------------------
    Společné nákupy se spolubydlícími
-   Jeden deník pro všechna období – dluh s koncem měsíce nekončí.
+   Jeden deník pro všechna období - dluh s koncem měsíce nekončí.
    Sleduje se jen to, co si dlužím já s každým z ostatních;
    co si dluží mezi sebou, tady neřešíme.
    ------------------------------------------------------------ */
-// Jména spolubydlících žijí v datech, ne v kódu – ten je veřejný.
+// Jména spolubydlících žijí v datech, ne v kódu - ten je veřejný.
 const DEFAULT_PEOPLE = [
   { id: 'ja', name: 'Já', me: true },
 ];
@@ -3024,7 +3232,7 @@ function renderSharedPeople() {
 
   return others().map((person) => {
     const b = bal.get(person.id) || { amount: 0, n: 0 };
-    const card = el('article', 'person glass' + (b.amount ? '' : ' is-even'));
+    const card = el('article', 'person' + (b.amount ? '' : ' is-even'));
 
     const top = el('div', 'person-top');
     const name = el('h4', 'person-name', person.name);
@@ -3096,7 +3304,7 @@ function renderSharedForm() {
   const main = el('div', 'sf-main');
   main.append(field('Co', label, 'sf-grow'), field('Kolik', amount), field('Kdy', date));
 
-  // Kdo platil – většinou já, ale může to být i někdo z nich.
+  // Kdo platil - většinou já, ale může to být i někdo z nich.
   const payRow = el('div', 'sf-row');
   payRow.append(el('span', 'sf-label', 'Platil'));
   const payChips = el('div', 'chips');
@@ -3141,7 +3349,7 @@ function renderSharedForm() {
   });
   splitRow.append(splitChips, mode);
 
-  // Náhled podílů – u vlastního rozdělení jako pole.
+  // Náhled podílů - u vlastního rozdělení jako pole.
   const preview = el('div', 'sf-shares');
   const customInputs = {};
   for (const id of d.ids) {
@@ -3152,7 +3360,7 @@ function renderSharedForm() {
       inp.type = 'text';
       inp.inputMode = 'decimal';
       inp.value = d.custom[id] ?? '';
-      inp.setAttribute('aria-label', `Podíl – ${personName(id)}`);
+      inp.setAttribute('aria-label', `Podíl - ${personName(id)}`);
       inp.addEventListener('input', () => { d.custom[id] = inp.value; update(); });
       customInputs[id] = inp;
       cell.append(inp);
@@ -3275,7 +3483,7 @@ function summaryText(paidBy, shares, total, short = false) {
   }
   return shares[me]
     ? `Platil ${personName(paidBy)}, ty dlužíš ${fmtCzk(shares[me])}.`
-    : `Tebe se to netýká – platil ${personName(paidBy)} a ty v rozdělení nejsi.`;
+    : `Tebe se to netýká - platil ${personName(paidBy)} a ty v rozdělení nejsi.`;
 }
 
 function renderSharedList() {
@@ -3305,7 +3513,7 @@ function renderSharedList() {
 
   for (const e of shown) {
     const li = el('li', 'sl-row' + (isOpen(e) ? '' : ' is-done'));
-    const date = el('span', 'sl-date', e.date ? fmtDate(e.date).replace(/ \d{4}$/, '') : '—');
+    const date = el('span', 'sl-date', e.date ? fmtDate(e.date).replace(/ \d{4}$/, '') : '-');
 
     const main = el('div', 'sl-main');
     main.append(el('b', null, e.label));
@@ -3326,7 +3534,7 @@ function renderSharedList() {
       c.setAttribute('aria-pressed', String(!!state));
       c.setAttribute('aria-label', `${personName(r.pid)}: ${r.amount < 0 ? 'dlužíš' : 'dluží'} ${fmtCzk(Math.abs(r.amount))}${state ? ', vyrovnáno' : ''}`);
       c.title = state && state !== 'ruka'
-        ? 'Vyrovnáno v rámci vyrovnání – zrušíš ho dole v historii.'
+        ? 'Vyrovnáno v rámci vyrovnání - zrušíš ho dole v historii.'
         : state ? 'Odškrtnuto ručně. Kliknutím vrátíš.' : 'Kliknutím odškrtneš jen tenhle podíl.';
       c.addEventListener('click', () => {
         if (state && state !== 'ruka') { toast('Tenhle podíl je součástí vyrovnání. Zrušíš ho dole v historii vyrovnání.'); return; }
@@ -3425,7 +3633,7 @@ function renderSharedSettings() {
       return row;
     }
     const how = el('select', 'sf-select');
-    how.setAttribute('aria-label', `Vyrovnání – ${person.name}`);
+    how.setAttribute('aria-label', `Vyrovnání - ${person.name}`);
     how.append(
       Object.assign(el('option', null, 'Peníze vybírám'), { value: 'collect' }),
       Object.assign(el('option', null, 'Odečítám z nájmu'), { value: 'rent' }),
@@ -3479,7 +3687,7 @@ function openSettle(pid) {
   $('#settleTitle').textContent = `Vyrovnat · ${person.name}`;
   const body = $('#settleBody');
   const lead = el('p', 'settle-lead');
-  // Věty bez skloňování jmen – u přezdívek by se to často nepovedlo.
+  // Věty bez skloňování jmen - u přezdívek by se to často nepovedlo.
   lead.append(
     `${owesMe ? `${person.name} ti dluží` : 'Dlužíš'} `,
     el('b', null, fmtCzk(Math.abs(b.amount))),
@@ -3501,7 +3709,7 @@ function openSettle(pid) {
   const rent = choice('rent', owesMe ? 'Odečíst z nájmu' : 'Přičíst k nájmu',
     owesMe ? 'Na nájem pošleš o tuhle částku méně.' : 'Na nájem pošleš o tuhle částku víc.', viaRent);
 
-  // Který nájem – období a položka.
+  // Který nájem - období a položka.
   const rentWhere = el('div', 'field-row settle-rent');
   const perSel = el('select', 'sf-select');
   perSel.setAttribute('aria-label', 'Období');
@@ -3525,7 +3733,7 @@ function openSettle(pid) {
   };
   rentWhere.append(wrapField('Období', perSel), wrapField('Položka', itemSel));
 
-  // Zaplacený nájem už ponížit nejde – upozornit, ať to nezapadne.
+  // Zaplacený nájem už ponížit nejde - upozornit, ať to nezapadne.
   const paidWarn = el('p', 'hint settle-warn');
   const checkPaid = () => {
     const p = data.periods.find((x) => x.id === perSel.value);
@@ -3567,7 +3775,7 @@ function openSettle(pid) {
 function renderAll() {
   document.body.classList.toggle('no-actual', !showActual());
   ensureShared();
-  // Podnikání mohlo změnit řádky v měsíci (a naopak) – srovnat a uložit.
+  // Podnikání mohlo změnit řádky v měsíci (a naopak) - srovnat a uložit.
   if (biz?.reconcile()) save();
   renderRail();
   renderTopbar();
@@ -3582,6 +3790,10 @@ function renderAll() {
     renderShared();
   } else if (view === 'podnikani') {
     biz.render();
+  } else if (view === 'investice') {
+    invest.render(els.viewInvestice);
+  } else if (view === 'uvod') {
+    home.render(els.viewUvod);
   } else {
     renderOverview();
     renderSplit();
@@ -3594,8 +3806,14 @@ function setView(next) {
   els.viewPrehled.hidden = next !== 'prehled';
   els.viewSpolecne.hidden = next !== 'spolecne';
   els.viewPodnikani.hidden = next !== 'podnikani';
+  els.viewUvod.hidden = next !== 'uvod';
+  els.viewInvestice.hidden = next !== 'investice';
   document.body.dataset.view = next;
-  $$('.rail-tab').forEach((t) => t.classList.toggle('is-on', t.dataset.view === next));
+  $$('[data-go]').forEach((t) => {
+    const on = t.dataset.go === next;
+    t.classList.toggle('is-on', on);
+    if (on) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current');
+  });
 }
 
 /* ------------------------------------------------------------
@@ -3845,9 +4063,11 @@ $('#addAccountBtn').addEventListener('click', () => {
 $('#settingsBtn').addEventListener('click', () => {
   renderAccountEditor();
   renderSyncSettings();
-  $('#dataHint').textContent = storageMode === 'server'
-    ? 'Vše se ukládá do souboru data/rozpocet.json ve složce aplikace. Při každém uložení se dělá záloha.'
-    : 'Data jsou uložená v tomhle zařízení. Zapni synchronizaci, ať o ně nepřijdeš a máš je i na počítači.';
+  $('#dataHint').textContent = DEMO
+    ? 'Ukázková data jsou smyšlená a ukládají se jen v tomhle prohlížeči. Klidně cokoliv měň, tlačítkem dole je vrátíš do původního stavu.'
+    : storageMode === 'server'
+      ? 'Vše se ukládá do souboru data/rozpocet.json ve složce aplikace. Při každém uložení se dělá záloha.'
+      : 'Data jsou uložená v tomhle zařízení. Zapni synchronizaci, ať o ně nepřijdeš a máš je i na počítači.';
   settingsDialog.showModal();
   closeRail();
 });
@@ -3900,8 +4120,7 @@ function applyTheme(mode) {
   else delete document.documentElement.dataset.theme;
 }
 $('#themeBtn').addEventListener('click', () => {
-  const current = document.documentElement.dataset.theme
-    || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  const current = document.documentElement.dataset.theme || 'dark';
   const next = current === 'dark' ? 'light' : 'dark';
   data.settings.theme = next;
   applyTheme(next);
@@ -3928,13 +4147,14 @@ els.railScrim.addEventListener('click', closeRail);
 
 $('#newPeriodBtn').addEventListener('click', () => { openNewPeriod(); closeRail(); });
 
-$$('.rail-tab').forEach((tab) => {
-  tab.addEventListener('click', () => {
-    setView(tab.dataset.view);
-    renderAll();
-    closeRail();
-  });
-});
+function goto(next) {
+  setView(next);
+  renderAll();
+  closeRail();
+  scrollTo(0, 0);
+}
+$$('[data-go]').forEach((tab) => tab.addEventListener('click', () => goto(tab.dataset.go)));
+$('#moreBtn').addEventListener('click', openRail);
 
 els.actualToggle.addEventListener('change', () => {
   data.settings.showActual = els.actualToggle.checked;
@@ -3965,9 +4185,9 @@ document.addEventListener('scroll', () => {
 }, { passive: true });
 
 /* ------------------------------------------------------------
-   Srdeční tep – aby se server po zavření okna sám vypnul
+   Srdeční tep - aby se server po zavření okna sám vypnul
    ------------------------------------------------------------ */
-// Na telefonu je horní lišta úzká – přepínač skutečnosti a motivu
+// Na telefonu je horní lišta úzká - přepínač skutečnosti a motivu
 // se přestěhují do bočního panelu a zpátky, když se okno roztáhne.
 {
   const narrow = matchMedia('(max-width: 700px)');
@@ -3996,17 +4216,60 @@ function startHeartbeat() {
    ------------------------------------------------------------ */
 $('#syncForm').addEventListener('submit', async (e) => {
   e.preventDefault();
+  const chyba = $('#syncError');
+  const rekni = (text, pole) => { chyba.textContent = text; chyba.hidden = !text; if (pole) $(pole).focus(); };
   const repo = $('#syncRepo').value.trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/, '').replace(/\/+$/, '');
   const token = $('#syncToken').value.trim();
-  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) { toast('Repozitář napiš jako uživatel/název, třeba jan/penize-data.'); $('#syncRepo').focus(); return; }
-  if (!token) { $('#syncToken').focus(); return; }
-  try { localStorage.setItem(LS_SYNC, JSON.stringify({ repo, token })); localStorage.removeItem(LS_BASE); }
-  catch { toast('Tohle zařízení nedovolí uložit nastavení (soukromý režim?).'); return; }
-  $('#syncToken').value = '';
+  const heslo = $('#syncPass').value.trim();
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) { rekni('Repozitář napiš jako uživatel/název, třeba jan/penize-sifra.', '#syncRepo'); return; }
+  if (!token) { rekni('Chybí token.', '#syncToken'); return; }
+  if (heslo.length < MIN_HESLO) { rekni(`Heslo musí mít aspoň ${MIN_HESLO} znaků.`, '#syncPass'); return; }
+  rekni('');
+  const tl = $('#syncConnectBtn');
+  tl.disabled = true;
+  try {
+    const cfg = { repo, token, sifra: true };
+    await overSoukromy(cfg);
+    const vzdaleny = await gh(cfg, 'GET');
+    let novy;
+    if (vzdaleny) {
+      const o = await obsahSouboru(cfg, vzdaleny);
+      novy = await klicZHesla(heslo, o);
+      try { await rozsifruj(novy, o, UCEL_SYNC); }
+      catch { rekni('Heslo nesedí s tím, kterým jsou data na GitHubu zašifrovaná.', '#syncPass'); return; }
+    } else {
+      if (await gh({ ...cfg, sifra: false }, 'GET')) { rekni('V tomhle repozitáři jsou nezašifrovaná data ze starší verze. Založ nový prázdný, postup je v souboru MOBIL.md.', '#syncRepo'); return; }
+      // Nové heslo: překlep by data zamkl navždy, proto dvakrát.
+      const znovu = $('#syncPass2Field');
+      if (znovu.hidden || $('#syncPass2').value.trim() !== heslo) {
+        rekni(znovu.hidden ? 'Repozitář je prázdný, zakládáš nové heslo. Napiš ho ještě jednou.' : 'Hesla se neshodují.');
+        znovu.hidden = false;
+        $('#syncPass2').focus();
+        return;
+      }
+      novy = await klicZHesla(heslo);
+    }
+    const stary = klic;
+    klic = novy;
+    if (storageMode === 'server') await ulozKlic('penize', klic);
+    else {
+      await zapisMistni(LS_DATA, data);
+      await biz?.presifruj(stary);
+    }
+    syncBase = null;
+    localStorage.removeItem(LS_BASE);
+    syncCfg = cfg;
+    await zapisMistni(LS_SYNC, cfg);
+  } catch (err) {
+    rekni(err instanceof SyncError || err instanceof SifraError ? err.message : 'Tohle zařízení nedovolí uložit nastavení (soukromý režim?).');
+    return;
+  } finally { tl.disabled = false; }
+  for (const id of ['#syncToken', '#syncPass', '#syncPass2']) $(id).value = '';
+  $('#syncPass2Field').hidden = true;
   renderSyncSettings();
   await syncNow();
   if (syncState.status === 'ok') {
-    toast('Připojeno. Změny se teď synchronizují samy.');
+    toast(storageMode === 'server' ? 'Připojeno. Na GitHub jde všechno zašifrované.' : 'Připojeno a zašifrováno. Při dalším otevření se zeptám na heslo.');
     biz?.afterSync({ first: true }).catch(() => {});   // i doklady, které vznikly bez synchronizace
   }
   renderSyncSettings();
@@ -4022,8 +4285,85 @@ setInterval(() => { if (document.visibilityState === 'visible') syncNow(); }, 60
 
 // Offline běh a ikona na plochu. Na PC to nevadí, soubory jdou vždy
 // napřed ze serveru a z mezipaměti jen bez spojení.
-if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+// Ukázka bez offline režimu: její service worker by na stejné doméně mazal
+// mezipaměť opravdové verze a naopak.
+if (!DEMO && 'serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
   addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+}
+
+/* ------------------------------------------------------------
+   Ukázková verze: štítek v panelu, bez synchronizace, návrat dat
+   ------------------------------------------------------------ */
+function setupDemo() {
+  document.body.classList.add('is-demo');
+  const badge = el('span', 'demo-badge', 'Ukázka');
+  badge.title = 'Ukázková verze se smyšlenými daty';
+  $('.rail-head .wordmark').after(badge);
+  $('#syncSettings').hidden = true;
+
+  const reset = el('button', 'btn btn-quiet');
+  reset.type = 'button';
+  reset.textContent = 'Vrátit ukázková data';
+  reset.addEventListener('click', () => {
+    confirmDelete('Zahodit všechny tvoje změny a vrátit ukázková data do původního stavu?', () => {
+      try { localStorage.removeItem(LS_DATA); } catch { /* nic */ }
+      location.reload();
+    });
+  });
+  $('#exportJsonBtn').parentElement.append(reset);
+}
+
+/* ------------------------------------------------------------
+   Co z rozpočtu potřebují Přehled a Investice
+   Výdaje jsou průměr posledních (nejvýš 6) období, ať jeden prosinec
+   s dárky nezkreslí celý rok. Spoření a splátky podle aktuálního.
+   ------------------------------------------------------------ */
+function planZRozpoctu() {
+  const ted = periodForDate(todayIso());
+  const pouzita = data.periods.filter((p) => p.from <= ted.from && sumExpenses(p, 'plan') > 0).slice(-6);
+  const jePodnik = (b) => biz.isBizBlock(b) || /podnik|živnost/i.test(b.name);
+  const jeSplatka = (b, it) => /splátk|půjčk|hypot|úvěr|leasing/i.test(it.label || '') || /splát|půjč|dluh/i.test(b.name);
+  const jeInvest = (it) => /akci|etf|invest|conseq|fond|důchod|penzij|\bdip\b|krypt|bitcoin/i.test(it.label || '')
+    || /akci|invest|etf/i.test(accountById(it.account)?.name || '');
+  const soucty = (p) => {
+    const s = { zivot: 0, splatky: 0, podnikani: 0, nutne: 0 };
+    for (const b of p.blocks) {
+      if (kindOf(b) === 'sporeni') continue;
+      for (const it of b.items) {
+        const v = it.plan ?? 0;
+        const co = jePodnik(b) ? 'podnikani' : jeSplatka(b, it) ? 'splatky' : 'zivot';
+        s[co] += v;
+        if (co !== 'podnikani' && kindOf(b) === 'nutne') s.nutne += v;
+      }
+    }
+    return s;
+  };
+  const all = pouzita.map(soucty);
+  const prumer = (k) => (all.length ? Math.round(all.reduce((s, x) => s + x[k], 0) / all.length) : 0);
+  const sporeni = ted.blocks.filter((b) => kindOf(b) === 'sporeni').flatMap((b) => b.items).filter((it) => (it.plan ?? 0) > 0);
+  const splatky = ted.blocks.filter((b) => !jePodnik(b)).flatMap((b) => b.items.filter((it) => jeSplatka(b, it) && (it.plan ?? 0) > 0));
+  const soucet = (l) => l.reduce((s, it) => s + (it.plan ?? 0), 0);
+  const naT212 = (it) => /trading/i.test(ownerOf(accountById(it.account))?.name || '');
+  return {
+    zivot: prumer('zivot'), nutne: prumer('nutne'), podnikani: prumer('podnikani'), splatkyCelkem: soucet(splatky),
+    invest: soucet(sporeni.filter(jeInvest)), sporeni: soucet(sporeni.filter((it) => !jeInvest(it))),
+    splatky: splatky.map((it) => ({ id: it.id, label: it.label.trim(), castka: it.plan })),
+    fondy: sporeni.filter((it) => jeInvest(it) && !naT212(it)).map((it) => ({ id: it.id, label: it.label.replace(/^spoření\s+/i, '').trim(), castka: it.plan })),
+    ucty: topAccounts().map((a) => ({ id: a.id, name: a.name, sporici: /spoř|spor/i.test(a.name + ' ' + a.id) })),
+    ...biz.prumerFoceni(),
+  };
+}
+
+function souhrnMesice() {
+  const p = periodForDate(todayIso());
+  const konci = daysUntil(p.to);
+  return {
+    name: p.name, to: p.to, konci, dny: Math.max(0, konci),
+    bal: sumIncome(p, 'plan') - sumExpenses(p, 'plan'),
+    platby: allItems(p).filter((it) => isPayable(it) && !isDone(it) && !it.split)
+      .map((it) => ({ label: it.label, left: leftOf(it), due: dueDate(it, p) }))
+      .sort((a, b) => (a.due || '9').localeCompare(b.due || '9')),
+  };
 }
 
 /* ------------------------------------------------------------
@@ -4033,24 +4373,47 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
   try {
     await load();
   } catch (err) {
-    document.body.innerHTML =
-      `<div style="padding:48px;max-width:520px;margin:auto;font-family:system-ui">
-        <h1>Data se nepodařilo načíst</h1>
-        <p>${err.message}</p>
-        <p>Zkus aplikaci zavřít a spustit znovu.</p>
-      </div>`;
+    const box = el('div', 'load-error');
+    box.append(el('h1', '', 'Data se nepodařilo načíst'), el('p', '', err.message), el('p', '', 'Zavři tohle okno a spusť aplikaci znovu zástupcem Přehled peněz.'));
+    document.body.replaceChildren(box);
     return;
   }
-  applyTheme(data.settings.theme || 'system');
+  applyTheme(data.settings.theme || 'dark');
   els.actualToggle.checked = showActual();
 
   biz = createBusiness({
     get data() { return data; },
+    jinePrijmy: (y) => (invest ? invest.jinePrijmy(y) : 0),
     get storageMode() { return storageMode; },
     save, renderAll, toast, snapshot, undo, skloneni, download,
     fmtCzk, fmtDate, parseNum, todayIso, uid,
     confirmDelete, closeRail, syncConfig, syncNow: () => syncNow(),
+    docsPrefix: DEMO ? 'penize-demo' : 'penize',
+    sifra: () => klic,
+    docsFallback: DEMO?.doc,   // ukázkové doklady se kreslí za běhu
   });
+
+  invest = createInvest({
+    get data() { return data; },
+    get storageMode() { return storageMode; },
+    save, renderAll, toast, snapshot, undo, skloneni, fmtCzk, fmtDate, parseNum, todayIso, uid, confirmDelete,
+    plan: planZRozpoctu,
+    dane: () => biz.dluhNaDanich(),
+    bizPrijmy: (y) => (biz.active() ? biz.rok(y).prijmy : 0),
+  });
+  home = createPrehled({
+    get data() { return data; },
+    get invest() { return invest; },
+    save, renderAll, toast, snapshot, undo, skloneni, fmtCzk, fmtDate, parseNum, todayIso, goto,
+    mesic: souhrnMesice,
+    danOdlozit: () => biz.kOdlozeni(),
+    terminy: () => (biz.active() ? biz.upcoming() : []),
+    spolecne: () => [...balances().values()].reduce((s, b) => s + b.amount, 0),
+    novyMesic: () => { goto('mesic'); openNewPeriod(); },
+  });
+  const zalozeno = invest.zaloz();
+
+  if (DEMO) setupDemo();
 
   // Tužka pro úpravu období vedle názvu.
   const pencil = document.createElement('button');
@@ -4062,19 +4425,22 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
   pencil.addEventListener('click', openEditPeriod);
   $('.topbar-id').after(pencil);
 
-  setView('mesic');
+  setView('uvod');
   // Dohnat automatické platby, které odešly, zatímco byla aplikace zavřená.
   const autoPaid = autoPayAndTell();
+  ensureShared();
+  const denZapsan = invest.zapisDen();
   renderAll();
-  if (autoPaid) save();
+  if (autoPaid || zalozeno || denZapsan || neulozeno) save();
   else els.saveState.textContent = '';
 
   if (storageMode === 'server') startHeartbeat();
   document.body.classList.toggle('is-web', storageMode === 'local');
   // Hned po otevření si stáhnout, co se mezitím změnilo jinde.
   if (syncConfig()) syncNow();
+  invest.start();
 
-  // A hlídat je i v otevřeném okně – třeba přes půlnoc.
+  // A hlídat je i v otevřeném okně - třeba přes půlnoc.
   setInterval(() => {
     if (autoPayAndTell()) { renderAll(); save(); }
   }, 10 * 60 * 1000);

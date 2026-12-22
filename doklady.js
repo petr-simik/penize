@@ -1,18 +1,17 @@
+import { zasifrujSoubor, rozsifrujSoubor, jeSifrovany } from './sifra.js?v=mxz6x5u1';
+
 /* ============================================================
    Doklady: fotky účtenek a PDF faktur k záznamům v podnikání
 
-   Soubor se uloží tam, kde aplikace běží – na PC do složky
+   Soubor se uloží tam, kde aplikace běží - na PC do složky
    data/doklady přes server, v telefonu do úložiště prohlížeče.
    Když je zapnutá synchronizace, odejde i do soukromého repozitáře
    (složka doklady/), odkud si ho stáhne druhé zařízení, až ho bude
-   chtít otevřít. Soubor má jméno podle vlastního id a nikdy se
+   chtít otevřít. Na GitHubu i v telefonu je zašifrovaný. Soubor má jméno podle vlastního id a nikdy se
    nepřepisuje, takže se dvě zařízení nemají o co hádat.
    ============================================================ */
 
-const DB_NAME = 'penize-doklady';
 const STORE = 'soubory';
-const LS_UP = 'penize:doklady-nahrat';     // cesty, které ještě nejsou na GitHubu
-const LS_DEL = 'penize:doklady-smazat';    // cesty, které se mají z GitHubu smazat
 const MAX_BYTES = 15 * 1024 * 1024;
 
 export const EXT = {
@@ -24,7 +23,7 @@ export const typeOf = (meta) => meta.type || TYPE_BY_EXT[(meta.path || '').split
 export const isImage = (meta) => typeOf(meta).startsWith('image/');
 
 /* ---------- zmenšení fotky ----------
-   Fotka z telefonu má 3–5 MB. Na čitelnou účtenku stačí dlouhá strana
+   Fotka z telefonu má 3-5 MB. Na čitelnou účtenku stačí dlouhá strana
    2 200 px v JPEG, to je kolem 400 kB. */
 export async function zmensit(file, { max = 2200, quality = 0.82 } = {}) {
   const type = file.type || '';
@@ -44,12 +43,17 @@ export async function zmensit(file, { max = 2200, quality = 0.82 } = {}) {
     const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', quality));
     return blob && (blob.size < file.size || !EXT[type] || type === 'image/heic' || type === 'image/heif') ? blob : file;
   } catch {
-    return file;   // prohlížeč formát neumí – uložíme originál
+    return file;   // prohlížeč formát neumí - uložíme originál
   }
 }
 
 /* ---------- úložiště ---------- */
-export function createDocs({ mode, syncConfig }) {
+export function createDocs({ mode, syncConfig, prefix = 'penize', fallback = null, sifra = () => null }) {
+  const ucel = (p) => 'doklad:' + p;
+  // Ukázková verze má vlastní úložiště (prefix), aby se nepotkala s opravdovou.
+  const DB_NAME = `${prefix}-doklady`;
+  const LS_UP = `${prefix}:doklady-nahrat`;     // cesty, které ještě nejsou na GitHubu
+  const LS_DEL = `${prefix}:doklady-smazat`;    // cesty, které se mají z GitHubu smazat
   let dbPromise = null;
   function db() {
     if (!dbPromise) {
@@ -81,7 +85,10 @@ export function createDocs({ mode, syncConfig }) {
           return r.ok ? await r.blob() : null;
         } catch { return null; }
       }
-      try { return (await idb('get', p)) || null; } catch { return null; }
+      try {
+        const b = (await idb('get', p)) || null;
+        return b && await jeSifrovany(b) ? await rozsifrujSoubor(sifra(), b, ucel(p), typeOf({ path: p })) : b;
+      } catch { return null; }
     },
     async put(p, blob) {
       if (mode() === 'server') {
@@ -89,7 +96,7 @@ export function createDocs({ mode, syncConfig }) {
         if (!r.ok) throw new Error('Server doklad neuložil.');
         return;
       }
-      await idb('put', blob, p);
+      await idb('put', sifra() ? await zasifrujSoubor(sifra(), blob, ucel(p)) : blob, p);
     },
     async del(p) {
       if (mode() === 'server') { try { await fetch(apiPath(p), { method: 'DELETE' }); } catch { /* nevadí */ } return; }
@@ -102,7 +109,7 @@ export function createDocs({ mode, syncConfig }) {
   const writeQ = (k, list) => { try { localStorage.setItem(k, JSON.stringify([...new Set(list)])); } catch { /* příště */ } };
 
   /* ---------- GitHub ---------- */
-  const ghUrl = (cfg, p) => `${cfg.api || 'https://api.github.com'}/repos/${cfg.repo}/contents/doklady/${p.split('/').map(encodeURIComponent).join('/')}`;
+  const ghUrl = (cfg, p) => `${cfg.api || 'https://api.github.com'}/repos/${cfg.repo}/contents/doklady/${p.split('/').map(encodeURIComponent).join('/')}${cfg.sifra ? '.sifra' : ''}`;
   const ghHeaders = (cfg, extra = {}) => ({
     Authorization: `Bearer ${cfg.token}`,
     Accept: 'application/vnd.github+json',
@@ -118,7 +125,8 @@ export function createDocs({ mode, syncConfig }) {
     });
     return String(url).split(',')[1] || '';
   }
-  async function ghPut(cfg, p, blob) {
+  async function ghPut(cfg, p, puvodni) {
+    const blob = cfg.sifra ? await zasifrujSoubor(sifra(), puvodni, ucel(p)) : puvodni;
     const res = await fetch(ghUrl(cfg, p), {
       method: 'PUT',
       headers: ghHeaders(cfg, { 'Content-Type': 'application/json' }),
@@ -132,7 +140,8 @@ export function createDocs({ mode, syncConfig }) {
   async function ghGet(cfg, p) {
     const res = await fetch(ghUrl(cfg, p), { cache: 'no-store', headers: ghHeaders(cfg, { Accept: 'application/vnd.github.raw+json' }) });
     if (!res.ok) return null;
-    return res.blob();
+    const blob = await res.blob();
+    return cfg.sifra ? rozsifrujSoubor(sifra(), blob, ucel(p)) : blob;
   }
   async function ghDelete(cfg, p) {
     const meta = await fetch(ghUrl(cfg, p), { cache: 'no-store', headers: ghHeaders(cfg) });
@@ -159,7 +168,7 @@ export function createDocs({ mode, syncConfig }) {
     const blob = small instanceof Blob && small.type === type ? small : new Blob([small], { type });
     await local.put(p, blob);
     if (syncConfig()) writeQ(LS_UP, [...readQ(LS_UP), p]);
-    // Fotka se mohla převést na JPEG – ať jméno sedí na obsah.
+    // Fotka se mohla převést na JPEG - ať jméno sedí na obsah.
     const base = (file.name || 'doklad').replace(/\.[a-z0-9]{1,5}$/i, '');
     return {
       id, path: p, type, size: blob.size,
@@ -172,6 +181,7 @@ export function createDocs({ mode, syncConfig }) {
   async function blobOf(meta) {
     const here = await local.get(meta.path);
     if (here) return here;
+    if (fallback) { try { return await fallback(meta); } catch { return null; } }
     const cfg = syncConfig();
     if (!cfg) return null;
     try {
@@ -199,7 +209,7 @@ export function createDocs({ mode, syncConfig }) {
     try {
       for (const p of readQ(LS_UP)) {
         const blob = await local.get(p);
-        let done = !blob;                         // soubor tu už není – není co posílat
+        let done = !blob;                         // soubor tu už není - není co posílat
         if (blob) {
           try { done = await ghPut(cfg, p, blob); } catch { break; }
         }
@@ -226,11 +236,33 @@ export function createDocs({ mode, syncConfig }) {
 
   const pending = () => readQ(LS_UP).length;
 
-  return { add, blobOf, remove, pump, pending, queueAll };
+  /* Počítač si stáhne i doklady vyfocené telefonem. Má tak úplnou kopii,
+     i kdyby se heslo ztratilo. */
+  const vyrizene = new Set();
+  async function dotahni(metas) {
+    if (mode() !== 'server' || !syncConfig()) return;
+    for (const m of metas) {
+      if (vyrizene.has(m.path)) continue;
+      vyrizene.add(m.path);
+      await blobOf(m);
+    }
+  }
+
+  // Nové heslo v telefonu: doklady uložené v prohlížeči se přešifrují.
+  async function presifruj(stary) {
+    if (mode() === 'server') return;
+    for (const p of await idb('getAllKeys')) {
+      const b = await idb('get', p);
+      const cisty = await jeSifrovany(b) ? await rozsifrujSoubor(stary, b, ucel(p), typeOf({ path: p })) : b;
+      await local.put(p, cisty);
+    }
+  }
+
+  return { add, blobOf, remove, pump, pending, queueAll, dotahni, presifruj };
 }
 
 /* ============================================================
-   ZIP bez komprese – fotky a PDF jsou zkomprimované samy.
+   ZIP bez komprese - fotky a PDF jsou zkomprimované samy.
    Stačí to pro balíček pro účetní a nepotřebuje žádnou knihovnu.
    ============================================================ */
 const CRC_TABLE = (() => {

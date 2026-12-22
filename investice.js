@@ -1,0 +1,990 @@
+/* ============================================================
+   Investice, majetek, dluhy a cíle
+   Data: data.invest. Výpočty jsou ve vypocty.js, tady je okno.
+   Klíč k Trading 212 tu nikdy není, ten zná jen server v počítači.
+   ============================================================ */
+import * as vyp from './vypocty.js?v=mxz6x5u1';
+import { hlavniCinnost, potrebnyObrat, parametry } from './dane.js?v=mxz6x5u1';
+import { h, ico, icoBox, pct, cislo, kratce, tile, panel, bar, seg, btn, openForm, timeChart, legend } from './ui.js?v=mxz6x5u1';
+import { createTrh } from './trh.js?v=mxz6x5u1';
+
+const DRUHY = {
+  etf: 'ETF', akcie: 'Akcie', fond: 'Podílový fond', krypto: 'Krypto',
+  dip: 'DIP', penzijko: 'Penzijko', jine: 'Jiné',
+};
+const UCTY = { bezny: 'Běžný účet', sporici: 'Spořicí účet', hotovost: 'Hotovost' };
+const IKONY = { krypto: 'c-spark', penzijko: 'c-shield', dip: 'c-shield', fond: 'c-layers', etf: 'c-globe' };
+const MESICE = ['leden', 'únor', 'březen', 'duben', 'květen', 'červen', 'červenec', 'srpen', 'září', 'říjen', 'listopad', 'prosinec'];
+
+/* Výchozí předpoklady. Výnos je dlouhodobý odhad pro celosvětové akcie,
+   schválně pod historickým průměrem; inflace podle cíle a prognózy ČNB. */
+const VYCHOZI = {
+  narozeni: null, duchod: 50, vydaje: null, vynos: 7, kolisani: 15, inflace: 2.5, poplatek: 0.2, mira: 3.5,
+  roky: 20, rust: 2, start: null, mesicne: null, realne: true, dip: false, naCile: null, trhCastka: null,
+};
+const PRESETY = [
+  ['akcie', 'Akciové ETF', { vynos: 7, kolisani: 15, poplatek: 0.2 }],
+  ['mix', 'Půl akcie, půl dluhopisy', { vynos: 5, kolisani: 8, poplatek: 0.3 }],
+  ['fond', 'Fond v bance', { vynos: 7, kolisani: 15, poplatek: 1.8 }],
+  ['sporici', 'Spořicí účet', { vynos: 2.5, kolisani: 0, poplatek: 0 }],
+];
+
+const sum = (l, f = (x) => x) => l.reduce((s, x) => s + (Number(f(x)) || 0), 0);
+const nejvys = (l, f) => l.reduce((m, x) => Math.max(m, f(x)), 0);
+
+export function createInvest(api) {
+  const { fmtCzk, fmtDate, parseNum, todayIso, uid, toast, snapshot, undo, skloneni } = api;
+  const D = () => api.data;
+  const I = () => D().invest;
+  const S = () => I().settings;
+  const form = (o) => openForm(o, parseNum);
+  const mesicText = (n) => `${n} ${skloneni(n, 'měsíc', 'měsíce', 'měsíců')}`;
+  const rokText = (n) => `${n} ${skloneni(n, 'rok', 'roky', 'let')}`;
+  const naTisice = (n) => fmtCzk(Math.round(n / 1000) * 1000);
+  const znam = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + fmtCzk(Math.abs(n));
+  const trida = (n) => (n > 0.5 ? 'is-up' : n < -0.5 ? 'is-down' : '');
+  const kdyMesic = (m) => {
+    if (!Number.isFinite(m)) return null;
+    const iso = vyp.plusMesicu(todayIso(), m);
+    return `${MESICE[Number(iso.slice(5, 7)) - 1]} ${iso.slice(0, 4)}`;
+  };
+  const rada = (icon, silne, text) => h('li', null, ico(icon), h('span', null, silne && h('b', { text: silne + ' ' }), text));
+  const fakta = (list) => h('dl', { class: 'facts' }, list.filter(Boolean).map(([a, b]) => h('div', null, h('dt', { text: a }), h('dd', { text: b }))));
+
+  let tab = 'portfolio';
+  let rokDani = null;
+  let nacitam = false;
+  let otevreny = null;     // rozbalený titul
+  let t212Stav = null;     // { pripojeno }, klíč samotný server nevrací
+
+  /* ------------------------------------------------------------
+     Data
+     ------------------------------------------------------------ */
+  function ensure() {
+    const d = D();
+    if (!d.invest || typeof d.invest !== 'object') d.invest = {};
+    const i = d.invest;
+    i.settings = { ...VYCHOZI, ...(i.settings || {}) };
+    for (const k of ['tituly', 'pohyby', 'ucty', 'dluhy', 'cile', 'historie', 'sledovane', 'pravidla', 'vytahy']) if (!Array.isArray(i[k])) i[k] = [];
+    for (const k of ['kurzy', 'hist']) if (!i[k] || typeof i[k] !== 'object') i[k] = {};
+    return i;
+  }
+
+  /* První návrh podle rozpočtu: účty, splátky, fondy a cíle. Částky
+     zůstanou prázdné, dokud je člověk nedoplní, nic se nevymýšlí. */
+  function zaloz() {
+    const i = ensure();
+    if (i.zalozeno) return false;
+    const plan = api.plan();
+    for (const a of plan.ucty) i.ucty.push({ id: 'u-' + a.id, nazev: a.name, druh: a.sporici ? 'sporici' : 'bezny', zustatek: null, at: null });
+    for (const s of plan.splatky) i.dluhy.push({ id: 'd-' + s.id, nazev: s.label, zbyva: null, at: null, splatka: s.castka, sazba: 0 });
+    for (const f of plan.fondy) i.tituly.push({ id: 't-' + f.id, zdroj: 'rucne', rezim: 'hodnota', druh: 'fond', nazev: f.label, hodnota: null, vlozeno: null, hodnotaAt: null, mesicne: f.castka });
+    const spor = i.ucty.find((u) => u.druh === 'sporici');
+    i.cile.push(
+      { id: 'c-rezerva', typ: 'rezerva', nazev: 'Železná rezerva', mesicu: 3, ucet: spor?.id || null, mam: null },
+      { id: 'c-kauce', typ: 'castka', nazev: 'Kauce a stěhování', cil: null, ucet: spor?.id || null, mam: null },
+      { id: 'c-foceni', typ: 'foceni', nazev: 'Focení jako hlavní příjem' },
+      { id: 'c-nezavislost', typ: 'nezavislost', nazev: 'Brzký důchod' },
+    );
+    i.zalozeno = todayIso();
+    return true;
+  }
+
+  function zmen(fn, message) {
+    snapshot();
+    fn(I());
+    fresh();
+    zapisDen();
+    api.save();
+    api.renderAll();
+    if (message) toast(message, 'Vrátit', undo);
+  }
+
+  /* Kolik Kč stojí jednotka měny. Starší nákupy podle kurzu v tom měsíci. */
+  function kurz(mena, datum) {
+    if (!mena || mena === 'CZK') return 1;
+    const hist = I().hist[`${mena}CZK=X`];
+    if (datum && hist?.length) {
+      const ym = datum.slice(0, 7);
+      const hit = hist.filter((x) => x[0] <= ym).pop();
+      if (hit) return hit[1];
+    }
+    return I().kurzy[mena]?.cena || 0;
+  }
+
+  const mesicuOd = (od, dnes) => { let k = 0; while (k < 600 && vyp.plusMesicu(od, k + 1) <= dnes) k++; return k; };
+
+  function stavTitulu(t) {
+    const dnes = todayIso();
+    const poh = I().pohyby.filter((p) => p.titul === t.id);
+    const { otevrene, prodeje } = vyp.nakupy(poh.filter((p) => ['buy', 'sell', 'split'].includes(p.type)));
+    const dividendy = sum(poh.filter((p) => p.type === 'dividend'), (p) => p.czk);
+    let hodnota = null, naklad = null, odhad = false, toky = [], kusy = null, bezCeny = false;
+    if (t.rezim === 'hodnota') {
+      if (t.hodnota != null) {
+        const konec = t.do && t.do < dnes ? t.do : dnes;
+        const k = t.hodnotaAt && t.mesicne ? mesicuOd(t.hodnotaAt, konec) : 0;
+        hodnota = t.hodnota + k * (t.mesicne || 0);
+        naklad = t.vlozeno == null ? null : t.vlozeno + k * (t.mesicne || 0);
+        odhad = k > 0;
+        // Vklady chodily pravidelně, rozložíme je rovnoměrně od začátku.
+        if (t.od && naklad != null) {
+          const n = Math.max(1, mesicuOd(t.od, dnes));
+          toky = Array.from({ length: n }, (_, i) => ({ datum: vyp.plusMesicu(t.od, i), castka: -naklad / n }));
+        }
+      }
+    } else {
+      if (t.zdroj === 't212') { hodnota = t.hodnota; naklad = t.naklad; kusy = t.kusy; }
+      else {
+        kusy = sum(otevrene, (l) => l.qty);
+        naklad = sum(otevrene, (l) => l.czk);
+        // Bez ceny z burzy držím nákupní hodnotu, ale zisk z ní nepočítám.
+        bezCeny = !(t.cena != null && kurz(t.mena));
+        hodnota = bezCeny ? naklad : kusy * t.cena * kurz(t.mena);
+      }
+      toky = poh.filter((p) => ['buy', 'sell', 'dividend'].includes(p.type)).map((p) => ({ datum: p.date, castka: p.type === 'buy' ? -p.czk : p.czk }));
+    }
+    const zisk = hodnota != null && naklad != null && !bezCeny ? hodnota - naklad : null;
+    return { t, bezCeny, kusy, hodnota, naklad, zisk, odhad, dividendy, otevrene, prodeje, toky };
+  }
+
+  let memo = null;
+  function fresh() { memo = null; }
+  function souhrn() {
+    if (memo) return memo;
+    const i = ensure();
+    const dnes = todayIso();
+    const vsechny = i.tituly.map(stavTitulu);
+    const drzim = vsechny.filter((s) => (s.hodnota || 0) > 0.5 || (s.t.zdroj !== 't212' && !s.prodeje.length));
+    const hodnota = sum(vsechny, (s) => s.hodnota);
+    const znamy = vsechny.filter((s) => s.naklad != null && s.hodnota != null);
+    const naklad = sum(znamy, (s) => s.naklad);
+    const bezVkladu = vsechny.filter((s) => s.hodnota && s.naklad == null);
+    const sTokem = vsechny.filter((s) => s.toky.length && !s.bezCeny);
+    const rocne = vyp.xirr(sTokem.flatMap((s) => s.toky), sum(sTokem, (s) => s.hodnota), dnes);
+    // Když je Trading 212 připojený, ručně psaný účet stejného jména by se počítal dvakrát.
+    const ucty = i.ucty.filter((u) => !(i.t212 && /trading ?212/i.test(u.nazev))).map((u) => ({ ...u }));
+    if (i.t212) ucty.push({ id: 't212', nazev: 'Trading 212, volné peníze', druh: 'bezny', zustatek: i.t212.hotovost, at: i.t212.at?.slice(0, 10), auto: true });
+    const hotovost = sum(ucty, (u) => u.zustatek);
+    const dluhy = i.dluhy.map((d) => {
+      const sazba = (d.sazba || 0) / 100;
+      const ted = d.zbyva == null ? null : vyp.dluhNyni({ ...d, sazba }, dnes);
+      return { ...d, ted, konec: ted == null ? null : vyp.splaceni({ dluh: ted, sazba, splatka: d.splatka }) };
+    });
+    // Daně z focení jsou taky dluh, i když ještě nepřišel jejich termín.
+    const dane = api.dane();
+    const dluh = sum(dluhy, (d) => d.ted) + dane.dluh;
+    memo = {
+      vsechny, drzim, hodnota, naklad, zisk: sum(znamy, (s) => s.zisk), ziskZ: sum(znamy.filter((s) => s.zisk != null), (s) => s.naklad), bezVkladu, rocne, ucty, hotovost, dluhy, dluh, dane,
+      majetek: hodnota + hotovost - dluh,
+      neco: hodnota > 0 || ucty.some((u) => u.zustatek != null),
+      chybi: ucty.filter((u) => u.zustatek == null).length + dluhy.filter((d) => d.zbyva == null).length + vsechny.filter((s) => s.hodnota == null).length,
+      plan: api.plan(),
+    };
+    return memo;
+  }
+
+  /* Jednou denně si zapsat, jak na tom jsem. Z toho je minulost v grafu. */
+  function zapisDen() {
+    const m = souhrn();
+    if (!m.neco) return false;
+    const dnes = todayIso();
+    const z = { id: dnes, majetek: Math.round(m.majetek), invest: Math.round(m.hodnota), vlozeno: Math.round(m.naklad), hotovost: Math.round(m.hotovost), dluhy: Math.round(m.dluh) };
+    const i = I();
+    const old = i.historie.find((x) => x.id === dnes);
+    if (old) {
+      if (['majetek', 'invest', 'vlozeno', 'hotovost', 'dluhy'].every((k) => old[k] === z[k])) return false;
+      Object.assign(old, z);
+      return true;
+    }
+    i.historie.push(z);
+    // Starší než půl roku stačí jeden záznam na měsíc.
+    const hranice = vyp.plusMesicu(dnes, -6);
+    const posledni = new Map(i.historie.filter((x) => x.id < hranice).map((x) => [x.id.slice(0, 7), x.id]));
+    i.historie = i.historie.filter((x) => x.id >= hranice || posledni.get(x.id.slice(0, 7)) === x.id);
+    return true;
+  }
+
+  /* ------------------------------------------------------------
+     Načítání z internetu (jen v počítači, dělá to server)
+     Ven jde jen zkratka titulu, nikdy částky ani počty kusů.
+     Synchronizace mohla mezitím data vyměnit, proto se po každém
+     čekání bere I() znovu.
+     ------------------------------------------------------------ */
+  const naPocitaci = () => api.storageMode === 'server';
+  async function dotaz(url, opt) {
+    const res = await fetch(url, opt);
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) throw Object.assign(new Error(j.error || 'Nepodařilo se načíst.'), { status: res.status });
+    return j;
+  }
+
+  async function nactiKurzy(symboly) {
+    const out = await dotaz('/api/kurzy?s=' + encodeURIComponent([...symboly].join(',')));
+    const i = I();
+    const start = i.pohyby.reduce((m, p) => (p.date < m ? p.date : m), todayIso()).slice(0, 7);
+    for (const [s, k] of Object.entries(out)) {
+      if (k.chyba) continue;
+      const mena = s.match(/^([A-Z]{3})CZK=X$/)?.[1];
+      // U měny celá historie (přepočet starých nákupů), u titulu od prvního nákupu.
+      i.hist[s] = mena ? k.hist : k.hist.filter((x, n, a) => x[0] >= start || n === a.length - 1);
+      if (mena) i.kurzy[mena] = { cena: k.price, at: k.at };
+      for (const t of i.tituly) {
+        if (t.symbol !== s) continue;
+        t.cenaMena = k.currency;
+        if (t.zdroj !== 't212') { t.cena = k.price; t.mena = k.currency; }
+        t.cenaAt = k.at;
+      }
+    }
+    return out;
+  }
+
+  /* Trading 212 pojmenovává tituly po svém, graf minulosti potřebuje
+     burzovní zkratku. Najde se podle ISIN. */
+  async function doplnSymboly() {
+    for (const { id, isin } of I().tituly.filter((t) => !t.symbol && t.isin && !t.hledano)) {
+      try {
+        const nalez = await dotaz('/api/kurzy/hledej?q=' + encodeURIComponent(isin));
+        const t = I().tituly.find((x) => x.id === id);
+        if (!t) continue;
+        if (nalez[0]?.symbol) t.symbol = nalez[0].symbol; else t.hledano = todayIso();
+      } catch { /* příště */ }
+    }
+  }
+  const menyTitulu = () => [...new Set(I().tituly.flatMap((t) => [t.mena === 'GBX' ? 'GBP' : t.mena, t.cenaMena]).filter((m) => m && m !== 'CZK'))].map((m) => `${m}CZK=X`);
+
+  async function nactiT212() {
+    const raw = await dotaz('/api/t212/nacti', { method: 'POST' });
+    const mena = raw.souhrn?.currency;
+    if (mena && mena !== 'CZK') await nactiKurzy([`${mena}CZK=X`]);
+    const out = vyp.zTrading212(raw, kurz);
+    const i = I();
+    for (const t of i.tituly) if (t.zdroj === 't212') Object.assign(t, { kusy: 0, hodnota: 0, naklad: 0 });
+    for (const t of out.tituly) {
+      const old = i.tituly.find((x) => x.id === t.id);
+      if (old) Object.assign(old, t, { nazev: old.vlastniNazev || t.nazev });
+      else i.tituly.push({ ...t, rezim: 'kusy', druh: /ETF|UCITS|INDEX|FTSE|MSCI|S&P/i.test(t.nazev) ? 'etf' : 'akcie' });
+    }
+    // Ručně zapsané pohyby zůstanou, z Trading 212 platí vždycky jen čerstvě načtené.
+    i.pohyby = [...i.pohyby.filter((p) => !p.id.startsWith('t212-')), ...out.pohyby];
+    i.t212 = out.ucet;
+    await doplnSymboly();
+  }
+
+  async function obnov({ potichu = false } = {}) {
+    if (!naPocitaci() || nacitam) return;
+    nacitam = true;
+    if (!potichu) api.renderAll();
+    let chyba = '';
+    try {
+      t212Stav = await dotaz('/api/t212');
+      if (t212Stav.pripojeno) { try { await nactiT212(); } catch (err) { chyba = err.message; } }
+      const symboly = new Set([...I().tituly.map((t) => t.symbol).filter(Boolean), ...menyTitulu()]);
+      if (symboly.size) {
+        await nactiKurzy(symboly);
+        const nove = menyTitulu().filter((m) => !I().hist[m]);
+        if (nove.length) await nactiKurzy(nove);
+      }
+      I().nacteno = new Date().toISOString();
+    } catch (err) { chyba = chyba || err.message; }
+    nacitam = false;
+    fresh();
+    zapisDen();
+    api.save();
+    api.renderAll();
+    if (chyba) toast(chyba);
+    else if (!potichu) toast('Hodnoty jsou aktuální');
+  }
+
+  /* Po spuštění: nejvýš jednou za hodinu, a jen když je co načítat. */
+  async function start() {
+    if (!naPocitaci()) return;
+    try { t212Stav = await dotaz('/api/t212'); } catch { return; }
+    const i = I();
+    const stare = !i.nacteno || Date.now() - Date.parse(i.nacteno) > 36e5;
+    if (stare && (t212Stav.pripojeno || i.tituly.some((t) => t.symbol))) obnov({ potichu: true });
+  }
+
+  function pripojT212() {
+    form({
+      title: 'Připojit Trading 212', color: 'blue', submit: 'Připojit',
+      note: 'V aplikaci Trading 212 otevři Settings, API (Beta) a Generate API key. Zaškrtni jen čtení: Account data, Portfolio a History (Orders, Dividends, Transactions). Orders Execute a Pies Write nech vypnuté, pak s klíčem nikdo nic nekoupí, neprodá ani nevybere.',
+      fields: [
+        { key: 'key', label: 'API Key ID', type: 'heslo', required: true },
+        { key: 'secret', label: 'Secret Key', type: 'heslo', required: true, hint: 'Trading 212 ho ukáže jen jednou. Oba klíče se zašifrují a zůstanou v tomhle počítači. Na GitHub ani do telefonu nejdou.' },
+      ],
+      onSave: (v) => {
+        toast('Ověřuju klíč');
+        dotaz('/api/t212', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: v.key, secret: v.secret }) })
+          .then(() => { toast('Trading 212 je připojený, načítám historii'); return obnov({ potichu: true }); })
+          .catch((err) => toast(err.message));
+      },
+    });
+  }
+  function odpojT212() {
+    api.confirmDelete('Odpojit Trading 212? Klíč se z počítače smaže. Načtené nákupy a hodnoty v aplikaci zůstanou.', () => {
+      dotaz('/api/t212', { method: 'DELETE' }).then((r) => { t212Stav = r; api.renderAll(); toast('Trading 212 je odpojený'); }).catch((e) => toast(e.message));
+    });
+  }
+
+  /* ------------------------------------------------------------
+     Formuláře
+     ------------------------------------------------------------ */
+  const KE_DNI = { key: 'at', label: 'Ke dni', type: 'datum', half: true };
+  const cele = (x) => (x == null ? null : Math.round(x));
+
+  function upravUcet(u) {
+    form({
+      title: u ? u.nazev : 'Nový účet', color: 'teal',
+      fields: [
+        { key: 'nazev', label: 'Název', required: true },
+        { key: 'druh', label: 'Druh', type: 'volba', options: Object.entries(UCTY) },
+        { key: 'zustatek', label: 'Kolik je na něm teď', type: 'kc', required: true, half: true }, KE_DNI,
+      ],
+      values: u ? { ...u, at: todayIso() } : { at: todayIso(), druh: 'sporici' },
+      onSave: (v) => zmen((i) => {
+        const cist = { nazev: v.nazev, druh: v.druh, zustatek: v.zustatek, at: v.at || todayIso() };
+        if (u) Object.assign(i.ucty.find((x) => x.id === u.id), cist); else i.ucty.push({ id: uid(), ...cist });
+      }, 'Uloženo'),
+      onDelete: u && (() => zmen((i) => { i.ucty = i.ucty.filter((x) => x.id !== u.id); }, 'Účet je pryč')),
+    });
+  }
+  function upravDluh(d) {
+    form({
+      title: d ? d.nazev : 'Nový dluh', color: 'coral',
+      note: 'Zbytek dluhu dál snižuju sám podle měsíční splátky. Přesné číslo najdeš ve smlouvě nebo v bance.',
+      fields: [
+        { key: 'nazev', label: 'Název', required: true },
+        { key: 'zbyva', label: 'Kolik ještě dlužíš', type: 'kc', required: true, half: true }, KE_DNI,
+        { key: 'splatka', label: 'Měsíční splátka', type: 'kc', half: true },
+        { key: 'sazba', label: 'Úrok ročně', type: 'procento', half: true, hint: 'Bez úroku nech 0' },
+      ],
+      values: d ? { ...d, zbyva: d.ted ?? d.zbyva, at: todayIso() } : { at: todayIso(), sazba: 0 },
+      onSave: (v) => zmen((i) => {
+        const cist = { nazev: v.nazev, zbyva: v.zbyva, at: v.at || todayIso(), splatka: v.splatka || 0, sazba: v.sazba || 0 };
+        if (d) Object.assign(i.dluhy.find((x) => x.id === d.id), cist); else i.dluhy.push({ id: uid(), ...cist });
+      }, 'Uloženo'),
+      onDelete: d && (() => zmen((i) => { i.dluhy = i.dluhy.filter((x) => x.id !== d.id); }, 'Dluh je pryč')),
+    });
+  }
+
+  function upravTitul(t) {
+    const auto = t?.zdroj === 't212';
+    const jeHodnota = (v) => v.rezim === 'hodnota';
+    const stav = t && stavTitulu(t);
+    form({
+      title: t ? t.nazev : 'Přidat investici', color: 'blue',
+      fields: [
+        !t && { key: 'rezim', label: 'Jak ji sledovat', type: 'volba', options: [['hodnota', 'Zapíšu hodnotu (fond, penzijko, krypto)'], ['kusy', 'Podle nákupů a ceny na burze (ETF, akcie)']], predvypln: (r) => ({ druh: r === 'kusy' ? 'etf' : 'fond' }) },
+        { key: 'nazev', label: 'Název', required: true, placeholder: 'třeba Vanguard FTSE All-World' },
+        { key: 'druh', label: 'Druh', type: 'volba', options: Object.entries(DRUHY) },
+        !auto && { key: 'symbol', label: 'Zkratka na burze nebo ISIN', when: (v) => !jeHodnota(v), placeholder: 'VWCE.DE', hint: 'Podle ní si stáhnu cenu.' },
+        !auto && { key: 'hodnota', label: 'Hodnota teď', type: 'kc', half: true, when: jeHodnota, required: true },
+        !auto && { key: 'vlozeno', label: 'Celkem vloženo', type: 'kc', half: true, when: jeHodnota },
+        !auto && { key: 'hodnotaAt', label: 'Ke dni', type: 'datum', half: true, when: jeHodnota },
+        !auto && { key: 'mesicne', label: 'Posílám měsíčně', type: 'kc', half: true, when: jeHodnota },
+        !auto && { key: 'od', label: 'Začátek', type: 'datum', half: true, when: jeHodnota, hint: 'Pro výpočet výnosu za rok' },
+        !auto && { key: 'do', label: 'Plánovaný konec', type: 'datum', half: true, when: jeHodnota, hint: 'Když je na dobu určitou' },
+        { key: 'ter', label: 'Roční poplatek', type: 'procento', half: true, hint: 'U ETF se jmenuje TER' },
+        { key: 'cilPodil', label: 'Cílový podíl', type: 'procento', half: true, hint: 'Pak poradím, kam poslat další peníze' },
+      ].filter(Boolean),
+      values: t
+        ? { ...t, ...(t.rezim === 'hodnota' ? { hodnota: cele(stav.hodnota), vlozeno: cele(stav.naklad), hodnotaAt: todayIso() } : {}) }
+        : { rezim: 'hodnota', druh: 'fond', hodnotaAt: todayIso() },
+      onSave: (v) => {
+        const cist = { nazev: v.nazev, druh: v.druh, ter: v.ter ?? null, cilPodil: v.cilPodil ?? null };
+        if (auto) cist.vlastniNazev = v.nazev;
+        else if (jeHodnota(v)) Object.assign(cist, { hodnota: v.hodnota, vlozeno: v.vlozeno ?? null, hodnotaAt: v.hodnotaAt || todayIso(), mesicne: v.mesicne ?? null, od: v.od || null, do: v.do || null });
+        else cist.symbol = v.symbol ? String(v.symbol).toUpperCase() : null;
+        const id = t?.id || uid();
+        const novySymbol = cist.symbol && cist.symbol !== t?.symbol;
+        if (!t && !jeHodnota(v)) otevreny = id;
+        zmen((i) => {
+          if (t) Object.assign(i.tituly.find((x) => x.id === t.id), cist);
+          else i.tituly.push({ id, zdroj: 'rucne', rezim: v.rezim, ...cist });
+        }, 'Uloženo');
+        if (novySymbol) overSymbol(id);
+      },
+      onDelete: t && !auto && (() => zmen((i) => { i.tituly = i.tituly.filter((x) => x.id !== t.id); i.pohyby = i.pohyby.filter((p) => p.titul !== t.id); }, 'Investice je pryč')),
+    });
+  }
+
+  async function overSymbol(id) {
+    if (!naPocitaci()) { toast('Cenu stáhne aplikace v počítači'); return; }
+    const najdi = () => I().tituly.find((x) => x.id === id);
+    try {
+      let symbol = najdi().symbol;
+      if (/^[A-Z]{2}[A-Z0-9]{9}\d$/.test(symbol)) {
+        const nalez = await dotaz('/api/kurzy/hledej?q=' + encodeURIComponent(symbol));
+        if (!nalez.length) throw new Error('Podle ISIN jsem nic nenašel, zkus zkratku z burzy.');
+        najdi().isin = symbol;
+        symbol = najdi().symbol = nalez[0].symbol;
+      }
+      const out = await nactiKurzy([symbol]);
+      if (out[symbol]?.chyba) throw new Error(`${symbol}: ${out[symbol].chyba}`);
+      const t = najdi();
+      if (t.mena !== 'CZK') await nactiKurzy([`${t.mena}CZK=X`]);
+      toast(`${symbol}: ${cislo(t.cena, 2)} ${t.mena}`);
+      fresh(); api.save(); api.renderAll();
+    } catch (err) { toast(err.message); }
+  }
+
+  function novyPohyb(t) {
+    form({
+      title: 'Nákup nebo prodej', note: t.nazev, color: 'blue', submit: 'Zapsat',
+      fields: [
+        { key: 'type', label: 'Co', type: 'volba', options: [['buy', 'Nákup'], ['sell', 'Prodej'], ['dividend', 'Dividenda']] },
+        { key: 'date', label: 'Kdy', type: 'datum', required: true, half: true },
+        { key: 'czk', label: 'Celkem i s poplatkem', type: 'kc', required: true, half: true },
+        { key: 'qty', label: 'Kusů', type: 'cislo', required: true, when: (v) => v.type !== 'dividend' },
+      ],
+      values: { type: 'buy', date: todayIso() },
+      onSave: (v) => {
+        const mam = stavTitulu(t).kusy || 0;
+        if (v.type === 'sell' && v.qty > mam + 1e-6) return `Máš jen ${cislo(mam, 4)} ks`;
+        zmen((i) => i.pohyby.push({ id: uid(), titul: t.id, type: v.type, date: v.date, czk: v.czk, qty: v.type === 'dividend' ? 0 : v.qty }), 'Zapsáno');
+        return undefined;
+      },
+    });
+  }
+
+  function upravCil(c) {
+    const jeCastka = (v) => v.typ === 'castka';
+    const sporici = (v) => ['castka', 'rezerva'].includes(v.typ);
+    const m = souhrn();
+    form({
+      title: c ? c.nazev : 'Nový cíl', color: 'teal',
+      fields: [
+        { key: 'nazev', label: 'Název', required: true, placeholder: 'třeba Nový objektiv' },
+        !c && { key: 'typ', label: 'Druh', type: 'volba', options: [['castka', 'Naspořit částku'], ['rezerva', 'Rezerva na pár měsíců'], ['nezavislost', 'Brzký důchod'], ['foceni', 'Focení jako hlavní příjem']] },
+        { key: 'cil', label: 'Kolik potřebuju', type: 'kc', when: jeCastka, required: true },
+        { key: 'mesicu', label: 'Na kolik měsíců výdajů', type: 'cislo', when: (v) => v.typ === 'rezerva', required: true, hint: `Nutné výdaje máš ${fmtCzk(m.plan.nutne)} měsíčně. Vedle zaměstnání stačí 3 měsíce, než půjdeš na focení naplno, měj aspoň 6.` },
+        { key: 'ucet', label: 'Kde ty peníze leží', type: 'volba', options: [['', 'Zapíšu sám'], ...I().ucty.map((u) => [u.id, u.nazev])], when: sporici, hint: 'Když je na jednom účtu víc cílů, plní se podle pořadí. Peníze odložené na daně se nepočítají.' },
+        { key: 'mam', label: 'Už mám', type: 'kc', when: (v) => sporici(v) && !v.ucet },
+        { key: 'pevne', label: 'Posílat pevně měsíčně', type: 'kc', when: sporici, hint: 'Prázdné: cíl dostane, co zbyde po cílech nad ním.' },
+        { key: 'duchod', label: 'V kolika letech chci přestat', type: 'cislo', when: (v) => v.typ === 'nezavislost', half: true, unit: 'let' },
+        { key: 'narozeni', label: 'Rok narození', type: 'cislo', when: (v) => v.typ === 'nezavislost', half: true },
+        { key: 'vydaje', label: 'Kolik měsíčně potřebuju na život', type: 'kc', when: (v) => v.typ === 'nezavislost', hint: `Podle rozpočtu teď ${fmtCzk(m.plan.zivot)} bez splátek, spoření a podnikání.` },
+        { key: 'vydajeFoceni', label: 'Kolik mi má měsíčně zbýt', type: 'kc', when: (v) => v.typ === 'foceni', hint: `Podle rozpočtu teď ${fmtCzk(m.plan.zivot + m.plan.splatkyCelkem)} i se splátkami, bez spoření.` },
+        { key: 'naklady', label: 'Náklady na focení měsíčně', type: 'kc', when: (v) => v.typ === 'foceni', hint: 'Programy, technika, doprava, reklama' },
+      ].filter(Boolean),
+      values: {
+        typ: 'castka', ...(c || {}), ucet: c?.ucet || '',
+        duchod: S().duchod, narozeni: S().narozeni, vydaje: vydajeNaZivot(),
+        vydajeFoceni: c?.vydajeFoceni ?? m.plan.zivot + m.plan.splatkyCelkem, naklady: c?.naklady ?? m.plan.podnikani,
+      },
+      onSave: (v) => {
+        if (v.typ === 'nezavislost' && v.narozeni && (v.narozeni < 1930 || v.narozeni > Number(todayIso().slice(0, 4)) - 10)) return 'Rok narození piš celý, třeba 1998';
+        zmen((i) => {
+          const cist = { nazev: v.nazev, typ: v.typ };
+          if (sporici(v)) Object.assign(cist, { ucet: v.ucet || null, mam: v.ucet ? null : v.mam ?? null, pevne: v.pevne ?? null });
+          if (jeCastka(v)) cist.cil = v.cil;
+          if (v.typ === 'rezerva') cist.mesicu = v.mesicu;
+          if (v.typ === 'foceni') Object.assign(cist, { naklady: v.naklady, vydajeFoceni: v.vydajeFoceni });
+          if (v.typ === 'nezavislost') Object.assign(i.settings, { duchod: v.duchod || 50, narozeni: v.narozeni, vydaje: v.vydaje });
+          if (c) Object.assign(i.cile.find((x) => x.id === c.id), cist); else i.cile.push({ id: uid(), ...cist });
+        }, 'Uloženo');
+        return undefined;
+      },
+      onDelete: c && (() => zmen((i) => { i.cile = i.cile.filter((x) => x.id !== c.id); }, 'Cíl je pryč')),
+    });
+  }
+
+  /* ------------------------------------------------------------
+     Cíle: kolik mám, kolik chci, kdy to bude
+     ------------------------------------------------------------ */
+  const vek = () => (S().narozeni ? Number(todayIso().slice(0, 4)) - S().narozeni : null);
+  const vydajeNaZivot = () => S().vydaje ?? souhrn().plan.zivot;
+  const realVynos = () => vyp.cistyVynos({ vynos: S().vynos / 100, poplatek: S().poplatek / 100, inflace: S().inflace / 100 }, true);
+  const mesicneInvest = () => S().mesicne ?? souhrn().plan.invest;
+  const mesicneNaCile = () => S().naCile ?? souhrn().plan.sporeni;
+  const kdyVek = (mes) => {
+    if (!Number.isFinite(mes)) return 'takhle nevychází';
+    const v = vek();
+    if (v != null) return v + mes / 12 > 90 ? 'takhle nevychází' : `v ${Math.floor(v + mes / 12)} letech`;
+    return mes > 720 ? 'za víc než 60 let' : `za ${rokText(Math.ceil(mes / 12))}`;
+  };
+  // Kolik je na účtu opravdu volných peněz: bez toho, co patří státu.
+  const volneNaUctu = (u) => Math.max(0, (u.zustatek || 0) - (souhrn().dane.ucet && u.id === 'u-' + souhrn().dane.ucet ? souhrn().dane.odlozeno : 0));
+
+  function cile() {
+    const m = souhrn();
+    const zbyva = new Map(I().ucty.map((u) => [u.id, volneNaUctu(u)]));
+    const penize = new Map();
+    for (const c of I().cile) {
+      if (!['castka', 'rezerva'].includes(c.typ)) continue;
+      const cil = c.typ === 'rezerva' ? Math.round((c.mesicu || 3) * m.plan.nutne) : c.cil || 0;
+      let mam = c.mam || 0;
+      if (c.ucet) {
+        // Jeden účet, víc cílů: každá koruna se počítá jen jednou.
+        mam = Math.min(zbyva.get(c.ucet) || 0, cil);
+        zbyva.set(c.ucet, (zbyva.get(c.ucet) || 0) - mam);
+      }
+      penize.set(c.id, { cil, mam });
+    }
+    const plan = vyp.planCilu([...penize].filter(([, p]) => p.cil).map(([id, p]) => ({ id, ...p, pevne: I().cile.find((c) => c.id === id).pevne || 0 })), mesicneNaCile());
+    return I().cile.map((c) => {
+      if (penize.has(c.id)) {
+        const { cil, mam } = penize.get(c.id);
+        const color = c.typ === 'rezerva' ? 'teal' : 'green';
+        if (!cil) return { c, podil: 0, mam, text: 'doplň, kolik potřebuješ', kdy: '', mesicu: null, color, chybi: true };
+        const mes = plan.get(c.id);
+        return { c, cil, mam, podil: mam / cil, mesicu: mes, color, text: `${fmtCzk(mam)} z ${fmtCzk(cil)}`, kdy: mes === 0 ? 'hotovo' : kdyMesic(mes) || 'takhle nevychází' };
+      }
+      if (c.typ === 'nezavislost') {
+        const cil = vyp.cilNezavislosti(vydajeNaZivot(), S().mira / 100);
+        const mes = vyp.mesicuDoCile({ cil, start: m.hodnota, mesicne: mesicneInvest(), rocne: realVynos() });
+        return { c, cil, mam: m.hodnota, podil: cil ? m.hodnota / cil : 0, mesicu: mes, color: 'blue', text: `${kratce(m.hodnota)} z ${kratce(cil)} Kč`, kdy: kdyVek(mes) };
+      }
+      const rok = Number(todayIso().slice(0, 4));
+      const naklady = c.naklady ?? m.plan.podnikani;
+      const cisty = c.vydajeFoceni ?? m.plan.zivot + m.plan.splatkyCelkem;
+      const obrat = potrebnyObrat({ rok, cisty: cisty * 12, vydaje: naklady * 12 }) / 12;
+      const mam = m.plan.foceniMesicne;
+      return { c, cil: obrat, mam, podil: mam / obrat, mesicu: null, color: 'amber', text: `${fmtCzk(mam)} z ${fmtCzk(Math.round(obrat / 100) * 100)} měsíčně`, kdy: mam >= obrat ? 'vychází' : 'průměr', obrat, naklady, cisty };
+    });
+  }
+
+  function kartaCile(x) {
+    return h('button', { type: 'button', class: 'goal', color: x.color, onclick: () => upravCil(x.c) },
+      h('span', { class: 'goal-head' }, h('b', { text: x.c.nazev }), h('span', { text: x.chybi ? '' : `${Math.min(999, Math.round(x.podil * 100))} %` })),
+      bar(x.podil, x.c.nazev),
+      h('span', { class: 'goal-foot' }, h('span', { text: x.text }), h('strong', { text: x.kdy })));
+  }
+
+  /* ------------------------------------------------------------
+     Výhled celého majetku (pro Přehled): investice rostou, hotovost
+     přibývá, dluhy ubývají. V dnešních cenách.
+     ------------------------------------------------------------ */
+  function vyhled(roky) {
+    const m = souhrn();
+    const s = S();
+    const p = vyp.predpoved({ start: m.hodnota, mesicne: mesicneInvest(), roky, vynos: s.vynos / 100, poplatek: s.poplatek / 100, inflace: s.inflace / 100, kolisani: s.kolisani / 100, realne: true });
+    const dluhZa = (mes) => sum(m.dluhy.filter((d) => d.ted > 0), (d) => {
+      let x = d.ted;
+      for (let k = 0; k < mes && x > 0; k++) x = Math.max(0, x * (1 + (d.sazba || 0) / 1200) - (d.splatka || 0));
+      return x;
+    }) + (mes ? 0 : m.dane.dluh);
+    const infl = (mes) => (1 + s.inflace / 100) ** (-mes / 12);
+    // Úspory na účtu inflace ujídá, ledaže ji spořicí účet zhruba dorovná.
+    const zaklad = (mes) => m.hotovost - (mes ? m.dane.dluh : 0) + mes * mesicneNaCile() - dluhZa(mes) * infl(mes);
+    return p.body.map((b) => { const z = zaklad(b.m); return { m: b.m, stred: b.stred + z, spatne: b.spatne + z, dobre: b.dobre + z, vlozeno: b.vlozenoReal + z }; });
+  }
+
+  const trh = createTrh(api, { I, S, form, zmen, souhrn, cile, dotaz, naPocitaci });
+
+  /* ------------------------------------------------------------
+     Vykreslení
+     ------------------------------------------------------------ */
+  function render(host) {
+    fresh();
+    ensure();
+    const m = souhrn();
+    const obsah = { portfolio: renderPortfolio, trh: trh.render, predpoved: renderPredpoved, cile: renderCile, dane: renderDane }[tab](m);
+    const lzeObnovit = tab === 'portfolio' && naPocitaci() && (t212Stav?.pripojeno || I().tituly.some((t) => t.symbol));
+    host.replaceChildren(
+      h('div', { class: 'view-bar' },
+        seg([['portfolio', 'Portfolio'], ['trh', 'Trh'], ['predpoved', 'Předpověď'], ['cile', 'Cíle'], ['dane', 'Daně']], tab, (k) => { tab = k; api.renderAll(); scrollTo(0, 0); }, 'Části investic'),
+        h('div', { class: 'view-actions' },
+          lzeObnovit && h('button', { type: 'button', class: 'btn btn-quiet', disabled: nacitam, onclick: () => obnov() }, ico('i-repeat'), nacitam ? 'Načítám' : 'Aktualizovat'),
+          tab === 'trh' && trh.akce(),
+          tab === 'portfolio' && btn('Přidat investici', () => upravTitul(null), { kind: 'primary', icon: 'i-plus' }),
+          tab === 'cile' && btn('Nový cíl', () => upravCil(null), { kind: 'primary', icon: 'i-plus' }))),
+      ...obsah.filter(Boolean));
+  }
+
+  /* ---------- Portfolio ---------- */
+  function renderPortfolio(m) {
+    const i = I();
+    const out = [];
+    if (!m.hodnota) {
+      out.push(panel({ title: 'Tady uvidíš, co všechno máš a jak to roste', color: 'blue', cls: 'panel-start' },
+        h('ol', { class: 'steps' },
+          h('li', null, h('b', { text: 'Připoj Trading 212' }), h('span', { text: 'Nákupy, dividendy i ceny se pak načítají samy. Klíč jen pro čtení vytvoříš v jejich aplikaci za minutu.' })),
+          h('li', null, h('b', { text: 'Doplň, co je jinde' }), h('span', { text: 'U fondu, penzijka nebo krypta zapíšeš hodnotu a kolik jsi vložil.' }))),
+        h('div', { class: 'row-actions' },
+          naPocitaci() && !t212Stav?.pripojeno && btn('Připojit Trading 212', pripojT212, { kind: 'primary' }),
+          btn('Přidat ručně', () => upravTitul(null)),
+          !naPocitaci() && h('p', { class: 'hint', text: 'Trading 212 se připojuje v počítači, sem se hodnoty přenesou samy.' }))));
+    } else {
+      const ztrata = m.zisk < 0;
+      const znam0 = m.naklad > 0;   // bez vložené částky by zisk nedával smysl
+      const znamZisk = m.ziskZ > 0;
+      const cenyZe = m.drzim.map((s) => s.t.cenaAt).filter(Boolean).sort().pop() || i.nacteno;
+      const chybiU = m.bezVkladu.map((s) => s.t.nazev).join(', ');
+      out.push(h('div', { class: 'tiles' },
+        tile({ icon: 'c-chart', color: 'blue', label: 'Hodnota', value: fmtCzk(m.hodnota), note: cenyZe ? `ceny z ${fmtDate(cenyZe.slice(0, 10))}` : 'podle toho, co jsi zapsal' }),
+        tile({ icon: 'c-wallet', color: 'teal', label: 'Vložil jsi', value: znam0 ? fmtCzk(m.naklad) : 'doplň', note: !znam0 ? 'kolik jsi vložil, zapíšeš v úpravách' : chybiU ? `bez ${chybiU}, tam vklad doplň` : `teď posíláš ${fmtCzk(mesicneInvest())} měsíčně` }),
+        tile({ icon: ztrata ? 'i-alert' : 'i-plus', color: ztrata ? 'coral' : 'green', label: ztrata ? 'Zatím ztráta' : 'Zisk', value: znamZisk ? znam(m.zisk) : 'zatím nevím', note: !znamZisk ? (znam0 ? 'chybí cena z burzy' : 'chybí, kolik jsi vložil') : `${pct(m.zisk / m.ziskZ)} z vložených peněz${chybiU ? `, bez ${chybiU}` : ''}` }),
+        tile({ icon: 'i-repeat', color: 'amber', label: 'Výnos za rok', value: m.rocne == null ? 'zatím nejde' : pct(m.rocne), note: m.rocne == null ? 'chce to aspoň měsíc historie' : 'průměr od prvního nákupu' })));
+      out.push(grafPortfolia(m));
+    }
+    out.push(panel({ title: 'Co držím', note: m.drzim.length ? 'Kliknutím otevřeš nákupy, poplatky a kdy půjde prodat bez daně' : null }, seznamTitulu(m)));
+    out.push(renderSlozeni(m));
+    if (naPocitaci()) out.push(renderT212());
+    return out;
+  }
+
+  function seznamTitulu(m) {
+    if (!m.drzim.length) return h('p', { class: 'empty', text: 'Zatím nic. Přidej první investici.' });
+    return h('div', { class: 'rows' }, [...m.drzim].sort((a, b) => (b.hodnota || 0) - (a.hodnota || 0)).map((s) => {
+      const { t } = s;
+      const on = otevreny === t.id;
+      const popis = [DRUHY[t.druh] || 'Investice', t.zdroj === 't212' && 'Trading 212', s.kusy ? `${cislo(s.kusy, s.kusy % 1 ? 3 : 0)} ks` : null, s.odhad && 'vklady od zápisu přičítám sám', s.bezCeny && s.kusy > 0 && 'cena chybí, počítám s nákupní'].filter(Boolean).join(' · ');
+      return [
+        h('button', { type: 'button', class: 'row row-hold', 'aria-expanded': String(on), onclick: () => { otevreny = on ? null : t.id; api.renderAll(); } },
+          icoBox(IKONY[t.druh] || 'c-chart'),
+          h('span', { class: 'row-main' }, h('b', { text: t.nazev }), h('span', { text: popis })),
+          s.hodnota == null
+            ? h('span', { class: 'row-num' }, h('b', { class: 'todo-text', text: 'doplň hodnotu' }))
+            : [h('span', { class: 'row-num row-share' }, h('b', { text: m.hodnota ? pct(s.hodnota / m.hodnota, 0) : '' }), h('span', { text: 'portfolia' })),
+              h('span', { class: 'row-num' }, h('b', { text: fmtCzk(s.hodnota) }), s.zisk != null && h('span', { class: trida(s.zisk), text: `${znam(s.zisk)}${s.naklad ? ` (${pct(s.zisk / s.naklad)})` : ''}` }))]),
+        on && detailTitulu(s),
+      ];
+    }));
+  }
+
+  function detailTitulu(s) {
+    const { t } = s;
+    const dnes = todayIso();
+    const r = s.bezCeny ? null : vyp.xirr(s.toky, s.hodnota || 0, dnes);
+    const cenaKus = s.kusy ? s.hodnota / s.kusy : 0;
+    const bezDane = (l) => vyp.plusMesicu(l.date, 36);
+    const volne = sum(s.otevrene.filter((l) => dnes > bezDane(l)), (l) => l.qty * cenaKus);
+    const doKonce = t.do && t.do > dnes ? Math.max(1, Math.round(vyp.dnuMezi(dnes, t.do) / 30.44)) : 0;
+    let konec = null;
+    if (doKonce && s.hodnota != null) {
+      const p = vyp.predpoved({ start: s.hodnota, mesicne: t.mesicne || 0, roky: doKonce / 12, vynos: S().vynos / 100, poplatek: (t.ter ?? 1.5) / 100, inflace: 0, kolisani: S().kolisani / 100, realne: false });
+      konec = h('p', { class: 'note', text: `Vložíš do konce ${fmtCzk((s.naklad ?? s.hodnota) + doKonce * (t.mesicne || 0))}. Vyjít z toho může kolem ${naTisice(p.konec.stred)}, při špatném vývoji ${naTisice(p.konec.spatne)}${t.ter == null ? ' (počítám s poplatkem 1,5 %, přesný doplň v úpravách)' : ''}. Peníze na pevný termín stojí za to poslední 2 až 3 roky postupně přesouvat na spořicí účet. Vklady mladší než 3 roky se daní, ledaže celý rok prodáš nejvýš za 100 000 Kč.` });
+    }
+    const loty = [...s.otevrene].reverse();
+    return h('div', { class: 'detail' },
+      fakta([
+        ['Výnos za rok', r == null ? 'zatím nejde spočítat' : pct(r)],
+        t.rezim === 'kusy' && ['Dividendy celkem', fmtCzk(s.dividendy)],
+        t.rezim === 'kusy' && ['Bez daně už můžeš prodat', fmtCzk(volne)],
+        t.ter != null && ['Poplatek', `${cislo(t.ter, 2)} %, asi ${fmtCzk((s.hodnota || 0) * t.ter / 100)} ročně`],
+        t.mesicne && ['Měsíčně', fmtCzk(t.mesicne)],
+        t.do && ['Konec', `${fmtDate(t.do)}${doKonce ? `, za ${mesicText(doKonce)}` : ''}`],
+      ]),
+      konec,
+      loty.length > 0 && h('details', null, h('summary', { text: `Nákupy, které držíš (${loty.length})` }),
+        h('div', { class: 'mini-wrap' }, h('table', { class: 'mini' },
+          h('thead', null, h('tr', null, ['Koupeno', 'Kusů', 'Za', 'Teď', 'Bez daně od'].map((x) => h('th', { text: x })))),
+          h('tbody', null, loty.slice(0, 120).map((l) => h('tr', null,
+            h('td', { text: fmtDate(l.date) }), h('td', { text: cislo(l.qty, 3) }), h('td', { text: fmtCzk(l.czk) }),
+            h('td', { class: trida(l.qty * cenaKus - l.czk), text: fmtCzk(l.qty * cenaKus) }),
+            h('td', { text: bezDane(l) < dnes ? 'už teď' : fmtDate(bezDane(l)) }))))))),
+      h('div', { class: 'row-actions' },
+        t.rezim === 'hodnota' ? btn('Zapsat novou hodnotu', () => upravTitul(t), { kind: 'primary' }) : t.zdroj !== 't212' && btn('Zapsat nákup nebo prodej', () => novyPohyb(t), { kind: 'primary' }),
+        t.rezim !== 'hodnota' && btn('Upravit', () => upravTitul(t))));
+  }
+
+  /* Minulost portfolia: kolik kusů jsem měl který měsíc krát tehdejší cena.
+     Kde cena chybí, bere se nákupní, aby čára neposkočila. */
+  function grafPortfolia(m) {
+    const i = I();
+    const poh = i.pohyby.filter((p) => ['buy', 'sell', 'split'].includes(p.type));
+    const dnes = todayIso();
+    const idx = (iso) => Number(iso.slice(0, 4)) * 12 + Number(iso.slice(5, 7)) - 1;
+    const x = [], hod = [], vloz = [];
+    if (poh.length) {
+      const od = idx(poh.reduce((a, p) => (p.date < a ? p.date : a), dnes)), ted = idx(dnes);
+      for (let n = od; n <= ted; n++) {
+        const ym = `${Math.floor(n / 12)}-${String((n % 12) + 1).padStart(2, '0')}`;
+        let H = 0, V = 0;
+        for (const s of m.vsechny) {
+          if (s.t.rezim !== 'kusy') continue;
+          const { otevrene } = n === ted ? s : vyp.nakupy(poh.filter((p) => p.titul === s.t.id && p.date <= ym + '-31'));
+          const nak = sum(otevrene, (l) => l.czk);
+          const cena = n === ted ? null : i.hist[s.t.symbol]?.filter((q) => q[0] <= ym).pop()?.[1];
+          const k = kurz(s.t.cenaMena || s.t.mena, ym + '-28');
+          H += n === ted ? s.hodnota || 0 : cena && k ? sum(otevrene, (l) => l.qty) * cena * k : nak;
+          V += nak;
+        }
+        x.push(n); hod.push(H); vloz.push(V);
+      }
+    }
+    if (x.length >= 2) {
+      const osa = x.length < 18 ? x.map((n) => [n, n % 12 === 0 || n === x[0] ? String(Math.floor(n / 12)) : `${(n % 12) + 1}.`]) : x.filter((n) => n % 12 === 0).map((n) => [n, String(n / 12)]);
+      return grafKarta(x, hod, vloz, (n) => `${MESICE[n % 12]} ${Math.floor(n / 12)}`, osa, m.vsechny.some((s) => s.t.rezim === 'hodnota' && s.hodnota));
+    }
+    // Fondy s ručně psanou hodnotou: z denních záznamů.
+    const z = i.historie.filter((q) => q.invest);
+    if (z.length < 2) return null;
+    const dny = z.map((q) => vyp.dnuMezi('2020-01-01', q.id));
+    const datum = (d) => new Date(Date.UTC(2020, 0, 1 + d)).toISOString().slice(0, 10);
+    const osa = [...new Set([0, 0.5, 1].map((q) => dny[Math.round(q * (dny.length - 1))]))].map((d) => [d, fmtDate(datum(d))]);
+    return grafKarta(dny, z.map((q) => q.invest), z.map((q) => q.vlozeno), (d) => fmtDate(datum(d)), osa, false);
+  }
+  function grafKarta(x, hod, vloz, popisX, osaX, bezFondu) {
+    return panel({ title: 'Jak to roste', note: bezFondu ? 'Jen akcie a ETF, u fondů s ručně psanou hodnotou minulost neznám' : null },
+      timeChart({ x, popisX, osaX, fmt: fmtCzk, label: 'Hodnota investic a vložené peníze v čase', height: 280, series: [
+        { name: 'Vloženo', color: 'ink-2', values: vloz, width: 2, dash: '5 5' },
+        { name: 'Hodnota', color: 'blue', values: hod, width: 3, fill: 0.18 },
+      ] }),
+      legend([['blue', 'hodnota'], ['ink-2', 'kolik jsi vložil']]));
+  }
+
+  function renderSlozeni(m) {
+    const s = m.drzim.filter((x) => x.hodnota > 0);
+    if (!s.length) return null;
+    const barvy = ['blue', 'amber', 'teal', 'coral', 'green'];
+    const druhy = Object.keys(DRUHY).map((d) => [d, sum(s.filter((x) => x.t.druh === d), (x) => x.hodnota)]).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+    const barva = (k) => barvy[k % barvy.length];
+    const vklad = mesicneInvest();
+    const kam = [...vyp.rozdelVklad(s.map((x) => ({ id: x.t.id, hodnota: x.hodnota, cil: (x.t.cilPodil || 0) / 100 })), vklad)].filter(([, v]) => v > 0);
+    const nej = s.reduce((a, x) => (x.hodnota > a.hodnota ? x : a));
+    const podilNej = nej.hodnota / m.hodnota;
+    const poplatky = sum(s, (x) => x.hodnota * (x.t.ter || 0) / 100);
+    const poPadu = sum(s, (x) => x.hodnota * (['penzijko', 'jine'].includes(x.t.druh) ? 1 : 0.5));
+    return panel({ title: 'Složení a na co si dát pozor' },
+      h('div', { class: 'stack', role: 'img', 'aria-label': druhy.map(([d, v]) => `${DRUHY[d]} ${pct(v / m.hodnota, 0)}`).join(', ') }, druhy.map(([, v], k) => { const n = h('i', { color: barva(k) }); n.style.flexGrow = v; return n; })),
+      legend(druhy.map(([d, v], k) => [barva(k), `${DRUHY[d]} ${pct(v / m.hodnota, 0)}`])),
+      h('ul', { class: 'hints' },
+        ['akcie', 'krypto'].includes(nej.t.druh) && podilNej > 0.25 && rada('i-alert', `${nej.t.nazev} je ${pct(podilNej, 0)} portfolia.`, 'Jedna firma může spadnout a už se nezvednout, u širokého ETF je to o dost míň pravděpodobné.'),
+        poplatky > 0 && rada('c-receipt', `Poplatky asi ${fmtCzk(poplatky)} ročně.`, 'Strhávají se samy z hodnoty, na výpisu je neuvidíš.'),
+        kam.length > 0 && rada('c-wallet', `Dalších ${fmtCzk(vklad)} rozděl takhle:`, `${kam.map(([id, v]) => `${s.find((x) => x.t.id === id).t.nazev} ${fmtCzk(v)}`).join(', ')}. Srovná to podíly, které sis nastavil, bez prodávání.`),
+        rada('c-shield', `Kdyby trh spadl na polovinu, zbyde asi ${naTisice(poPadu)}.`, 'V letech 2007 až 2009 klesly světové akcie o víc než polovinu a trvalo roky, než se vrátily. Peníze, které budeš potřebovat do 5 let, sem nedávej.')));
+  }
+
+  function renderT212() {
+    const on = t212Stav?.pripojeno;
+    const at = I().t212?.at;
+    return panel({
+      title: 'Trading 212',
+      note: on ? `Připojeno jen pro čtení${at ? `, naposledy načteno ${fmtDate(at.slice(0, 10))}` : ''}. Klíč je zašifrovaný v tomhle počítači.` : 'Připoj účet a nákupy, dividendy, úroky i ceny se budou načítat samy.',
+      action: on ? btn('Odpojit', odpojT212) : btn('Připojit', pripojT212, { kind: 'primary' }),
+    });
+  }
+
+  /* ---------- Předpověď ---------- */
+  function renderPredpoved(m) {
+    const s = S();
+    const vysledek = h('div', { class: 'forecast-out' });
+    const nez = h('div');
+    let ukladani = null, kresleni = null;
+    const zad = () => ({
+      start: s.start ?? Math.round(m.hodnota), mesicne: s.mesicne ?? m.plan.invest, rust: s.rust / 100, roky: s.roky,
+      vynos: s.vynos / 100, poplatek: s.poplatek / 100, inflace: s.inflace / 100, kolisani: s.kolisani / 100, realne: s.realne,
+    });
+    const prekresli = () => { vysledek.replaceChildren(...vysledky(zad())); nez.replaceChildren(nezavislost(zad())); };
+    const zmena = () => {
+      cancelAnimationFrame(kresleni); kresleni = requestAnimationFrame(prekresli);
+      clearTimeout(ukladani); ukladani = setTimeout(() => api.save(), 500);
+    };
+
+    const pole = (key, label, { min, max, step, unit, hint, vychozi }) => {
+      const id = 'pp-' + key;
+      const ted = s[key] ?? vychozi;
+      const txt = h('input', { id, type: 'text', inputmode: 'decimal', autocomplete: 'off', value: String(ted).replace('.', ','), 'aria-describedby': hint ? id + 'h' : null });
+      const rng = h('input', { type: 'range', min: String(min), max: String(max), step: String(step), 'aria-label': label });
+      const vypln = () => rng.style.setProperty('--p', `${Math.min(100, Math.max(0, (rng.value - min) / (max - min) * 100))}%`);
+      rng.value = ted;
+      vypln();
+      const nastav = (v, odkud) => {
+        if (v == null || !Number.isFinite(v)) return;
+        s[key] = key === 'roky' ? Math.min(60, Math.max(1, Math.round(v))) : Math.min(1e9, Math.max(0, v));
+        if (odkud !== txt) txt.value = String(s[key]).replace('.', ',');
+        if (odkud !== rng) rng.value = s[key];
+        vypln();
+        zmena();
+      };
+      txt.addEventListener('input', () => nastav(parseNum(txt.value), txt));
+      rng.addEventListener('input', () => nastav(Number(rng.value), rng));
+      return h('div', { class: 'slider' }, h('div', { class: 'slider-top' }, h('label', { for: id, text: label }), h('span', { class: 'with-unit' }, txt, h('span', { text: unit }))), rng, hint && h('p', { class: 'hint', id: id + 'h', text: hint }));
+    };
+    const prepinac = (key, label, hint) => h('label', { class: 'field-check' },
+      h('input', { type: 'checkbox', checked: s[key], onchange: (e) => { s[key] = e.target.checked; zmena(); } }),
+      h('span', null, label, h('em', { text: hint })));
+    const preset = PRESETY.find(([, , p]) => Object.entries(p).every(([k, v]) => s[k] === v))?.[0];
+    const vstup = h('section', { class: 'panel forecast-in' },
+      h('div', { class: 'chips' }, PRESETY.map(([k, t, p]) => h('button', { type: 'button', class: 'chip' + (k === preset ? ' is-on' : ''), 'aria-pressed': String(k === preset), text: t, onclick: () => { Object.assign(s, p); api.save(); api.renderAll(); } }))),
+      pole('start', 'Začínám s', { min: 0, max: Math.max(500000, Math.round(m.hodnota * 2)), step: 1000, unit: 'Kč', vychozi: Math.round(m.hodnota) }),
+      pole('mesicne', 'Měsíčně přidám', { min: 0, max: 20000, step: 100, unit: 'Kč', vychozi: m.plan.invest, hint: `V rozpočtu teď máš ${fmtCzk(m.plan.invest)}` }),
+      pole('roky', 'Jak dlouho', { min: 1, max: 45, step: 1, unit: 'let' }),
+      (s.start != null || s.mesicne != null) && btn('Vrátit čísla z portfolia a rozpočtu', () => { s.start = null; s.mesicne = null; api.save(); api.renderAll(); }),
+      h('details', { class: 'more' }, h('summary', { text: 'Výnos, poplatky a inflace' }),
+        pole('vynos', 'Výnos ročně', { min: 0, max: 12, step: 0.5, unit: '%', hint: 'Průměr za dlouhou dobu. U světových akcií je 7 % opatrnější odhad, jistota to není.' }),
+        pole('kolisani', 'Jak to kolísá', { min: 0, max: 40, step: 1, unit: '%', hint: 'Akcie kolem 15 %, dluhopisy 5 %, spořicí účet 0 %' }),
+        pole('poplatek', 'Poplatky ročně', { min: 0, max: 3, step: 0.05, unit: '%' }),
+        pole('rust', 'Vklad každý rok zvýším o', { min: 0, max: 10, step: 0.5, unit: '%' }),
+        pole('inflace', 'Inflace', { min: 0, max: 8, step: 0.1, unit: '%', hint: 'Cíl ČNB jsou 2 %, na rok 2027 čeká 3,2 %' })),
+      prepinac('realne', 'Ukazovat v dnešních cenách', 'Odečte inflaci, takže vidíš, co si za to opravdu koupíš.'),
+      prepinac('dip', 'Vkládat přes DIP', 'Stát vrátí 15 % z vkladů, nejvýš 7 200 Kč ročně. Vybrat jde až v 60 letech a nejdřív po 10 letech, jinak daň vracíš. Na brzký důchod se hodí jen část.'));
+    prekresli();
+    return [h('div', { class: 'forecast' }, vstup, vysledek), nez];
+  }
+
+  function vysledky(zadani) {
+    const z = S().dip ? { ...zadani, navic: Math.min(zadani.mesicne * 12, 48000) * 0.15 } : zadani;
+    const p = vyp.predpoved(z);
+    const k = p.konec;
+    const poplatky = vyp.predpoved({ ...z, poplatek: 0, kolisani: 0, behy: 1 }).konec.stred - k.stred;
+    const rok0 = Number(todayIso().slice(0, 4));
+    const vlozeno = (b) => (z.realne ? b.vlozenoReal : b.vlozeno);
+    const po = z.roky <= 6 ? 1 : z.roky <= 12 ? 2 : 5;
+    const osa = [];
+    for (let r = 0; r <= z.roky; r += po) osa.push([r * 12, String(rok0 + r)]);
+    const cisloVelke = (popis, hodnota, pod, cls) => h('div', null, h('span', { class: 'lab', text: popis }), h('strong', { class: cls, text: hodnota }), h('span', { class: 'lab', text: pod }));
+    return [h('div', { class: 'panel' },
+      h('div', { class: 'big-row' },
+        cisloVelke(`Za ${rokText(z.roky)} nejspíš`, naTisice(k.stred), z.realne ? 'v dnešních cenách' : 'bez odečtení inflace', 'big'),
+        cisloVelke('Při špatném vývoji', naTisice(k.spatne), 'hůř dopadne 1 z 10 případů', 'mid'),
+        cisloVelke('Z toho sám vložíš', naTisice(vlozeno(k)), 'zbytek jsou výnosy', 'mid')),
+      timeChart({
+        x: p.body.map((b) => b.m), osaX: osa, height: 320, fmt: (v) => fmtCzk(Math.round(v / 100) * 100),
+        label: `Předpověď na ${rokText(z.roky)}: nejspíš ${fmtCzk(k.stred)}, při špatném vývoji ${fmtCzk(k.spatne)}`,
+        popisX: (q) => (!q ? 'dnes' : q % 12 ? `za ${mesicText(q)}` : `${rok0 + q / 12}, za ${rokText(q / 12)}`),
+        bands: z.kolisani ? [
+          { low: p.body.map((b) => b.spatne), high: p.body.map((b) => b.dobre), color: 'blue', opacity: 0.14, name: '8 z 10 případů' },
+          { low: p.body.map((b) => b.niz), high: p.body.map((b) => b.vys), color: 'blue', opacity: 0.16 },
+        ] : [],
+        series: [{ name: 'Vložíš', color: 'ink-2', values: p.body.map(vlozeno), width: 2, dash: '5 5' }, { name: 'Nejspíš', color: 'blue', values: p.body.map((b) => b.stred), width: 3 }],
+      }),
+      legend([['blue', z.kolisani ? 'nejspíš, kolem je 8 z 10 možných vývojů' : 'nejspíš'], ['ink-2', 'kolik vložíš']]),
+      h('ul', { class: 'hints' },
+        z.kolisani > 0 && rada('i-alert', `V ${pct(p.ztrata, 0)} případů skončíš s míň penězi, než vložíš.`, z.roky < 7 ? 'Na krátkou dobu je riziko velké, s delší dobou klesá.' : 'S delší dobou tahle šance klesá.'),
+        poplatky > 1000 && rada('c-receipt', `Poplatky tě za tu dobu stojí asi ${naTisice(poplatky)}.`, 'Zkus nahoře přepnout na Fond v bance a porovnej to.'),
+        rada('c-chart', '', 'Je to výpočet z tvých předpokladů a náhodných vývojů, ne slib ani doporučení, co koupit.')),
+      h('details', null, h('summary', { text: 'Čísla po letech' }), h('div', { class: 'mini-wrap' }, h('table', { class: 'mini' },
+        h('thead', null, h('tr', null, ['Rok', 'Vloženo', 'Špatný vývoj', 'Nejspíš', 'Dobrý vývoj'].map((t) => h('th', { text: t })))),
+        h('tbody', null, p.body.filter((b) => b.m % 12 === 0 && b.m).map((b) => h('tr', null, [String(rok0 + b.m / 12), ...[vlozeno(b), b.spatne, b.stred, b.dobre].map(naTisice)].map((t) => h('td', { text: t })))))))))];
+  }
+
+  function nezavislost(z) {
+    const s = S();
+    const cil = vyp.cilNezavislosti(vydajeNaZivot(), s.mira / 100);
+    const r = vyp.cistyVynos(z, true);
+    const v = vek();
+    const za = (navic) => vyp.mesicuDoCile({ cil, start: z.start, mesicne: z.mesicne + navic, rocne: r });
+    const doVeku = v != null && s.duchod > v ? vyp.mesicneNaCil({ cil, start: z.start, mesicu: (s.duchod - v) * 12, rocne: r }) : null;
+    const c = I().cile.find((x) => x.typ === 'nezavislost');
+    return panel({
+      title: 'Kdy bych mohl přestat pracovat', color: 'blue',
+      note: `Aby z investic šlo ${fmtCzk(vydajeNaZivot())} měsíčně, musí v nich být ${naTisice(cil)} v dnešních cenách. Počítám, že každý rok vybereš ${cislo(s.mira)} %.`,
+      action: c && btn(v == null ? 'Doplnit rok narození' : 'Upravit', () => upravCil(c)),
+    },
+    h('div', { class: 'whatif' }, [0, 500, 1000, 3000, 6000].map((navic) =>
+      h('div', { class: navic ? '' : 'is-now' }, h('span', { text: navic ? `+${fmtCzk(navic)}` : 'Jako teď' }), h('b', { text: kdyVek(za(navic)) }), h('span', { text: `${fmtCzk(z.mesicne + navic)} měsíčně` })))),
+    h('ul', { class: 'hints' },
+      doVeku != null && rada('c-piggy', `Aby to vyšlo v ${s.duchod} letech, dávej ${fmtCzk(Math.ceil(doVeku / 100) * 100)} měsíčně.`, 'Nejvíc pomůže přidat, až porostou příjmy z focení nebo se splatí auto.'),
+      rada('c-shield', '', 'Kdo nepracuje, platí si zdravotní pojištění sám, počítej s ním ve výdajích. Státní důchod přijde až kolem 67 let a za kratší dobu práce bude nižší.')));
+  }
+
+  /* ---------- Cíle ---------- */
+  function renderCile(m) {
+    const list = cile();
+    const posun = (id, d) => zmen((i) => { const a = i.cile, k = a.findIndex((c) => c.id === id); if (a[k + d]) [a[k], a[k + d]] = [a[k + d], a[k]]; });
+    const upravCastku = () => form({
+      title: 'Kolik měsíčně na cíle', color: 'teal',
+      fields: [{ key: 'naCile', label: 'Částka', type: 'kc', hint: `V rozpočtu máš na spoření ${fmtCzk(m.plan.sporeni)} bez investic. Prázdné pole znamená brát to z rozpočtu.` }],
+      values: { naCile: S().naCile },
+      onSave: (v) => zmen((i) => { i.settings.naCile = v.naCile ?? null; }, 'Uloženo'),
+    });
+    const foto = list.find((x) => x.c.typ === 'foceni');
+    const sipka = (x, d, vypnuto) => h('button', { type: 'button', class: 'icon-btn', disabled: vypnuto, 'aria-label': `${x.c.nazev}: posunout ${d < 0 ? 'nahoru' : 'dolů'}`, onclick: () => posun(x.c.id, d) }, ico('i-chevron', `ico ${d < 0 ? 'ico-up' : 'ico-down'}`));
+    return [
+      panel({ title: 'Co je teď na řadě', color: 'teal', note: `Na cíle jde ${fmtCzk(mesicneNaCile())} měsíčně. Peníze tečou do prvního, a až je hotový, přelijí se do dalšího. Pořadí změníš šipkami.`, action: btn('Změnit částku', upravCastku) },
+        h('div', { class: 'goals-list' }, list.map((x, k) => h('div', { class: 'goal-row' },
+          h('div', { class: 'goal-move' }, sipka(x, -1, k === 0), sipka(x, 1, k === list.length - 1)), kartaCile(x))))),
+      foto && panelFoceni(m, foto),
+    ];
+  }
+
+  function panelFoceni(m, x) {
+    const rok = Number(todayIso().slice(0, 4));
+    const r = hlavniCinnost({ rok, prijmy: x.obrat * 12, vydaje: x.naklady * 12 });
+    const zakazka = m.plan.zakazka;
+    const pocet = zakazka ? Math.ceil(x.obrat / zakazka) : 0;
+    const min = parametry(rok).hlavni;
+    return panel({ title: 'Kolik by muselo focení vydělat', color: 'amber', note: `Aby ti po nákladech, dani a pojištění zbylo ${fmtCzk(x.cisty)} měsíčně, když odejdeš ze zaměstnání`, action: btn('Upravit', () => upravCil(x.c)) },
+      fakta([
+        ['Vyfakturovat měsíčně', fmtCzk(Math.round(x.obrat / 100) * 100)],
+        ['Náklady na focení', fmtCzk(x.naklady)],
+        [r.druh === 'pausalni' ? 'Paušální daň' : 'Daň a pojištění', `${fmtCzk(r.odvody / 12)} měsíčně`],
+        zakazka && [`Při průměru ${fmtCzk(zakazka)} za zakázku`, `${pocet} ${skloneni(pocet, 'zakázka', 'zakázky', 'zakázek')} za měsíc`],
+        ['Teď z focení průměrně', `${fmtCzk(x.mam)} měsíčně`],
+      ]),
+      h('ul', { class: 'hints' },
+        rada('c-shield', '', 'Než odejdeš, měj rezervu aspoň na 6 měsíců. Focení je sezónní a v zimě chodí nejmíň peněz.'),
+        rada('c-health', '', `Jako hlavní činnost platíš pojištění každý měsíc, i když nic nevyfotíš: v roce ${rok} nejmíň ${fmtCzk(min.socialni + min.zdravotni)}. Dnes ho za tebe platí zaměstnavatel. Nemocenská je navíc dobrovolná, bez ní při nemoci nedostaneš nic.`)));
+  }
+
+  /* ---------- Daně z investic ---------- */
+  function daneRoku(y) {
+    const m = souhrn();
+    const zRoku = (d) => d.startsWith(String(y));
+    const prodeje = m.vsechny.flatMap((s) => s.prodeje.filter((p) => zRoku(p.date)));
+    // Dividendy z USA přišly už bez 15% srážky, do přiznání patří hrubé.
+    let dividendy = 0, srazeno = 0;
+    for (const p of I().pohyby) {
+      if (p.type !== 'dividend' || !zRoku(p.date)) continue;
+      const us = (m.vsechny.find((s) => s.t.id === p.titul)?.t.isin || '').startsWith('US');
+      const hrube = us ? p.czk / 0.85 : p.czk;
+      dividendy += hrube; srazeno += hrube - p.czk;
+    }
+    const uroky = sum(I().pohyby.filter((p) => p.type === 'urok' && zRoku(p.date)), (p) => p.czk);
+    return { y, dividendy, srazeno, uroky, ...vyp.danInvestic({ prodeje, dividendy, srazeno, uroky }) };
+  }
+  // Pro Podnikání: co z investic se počítá do hranice pro podání přiznání.
+  function jinePrijmy(y) {
+    if (!D().invest?.pohyby?.length) return 0;
+    // Bez souhrnu, ten sám čeká na daně z Podnikání.
+    const poh = I().pohyby.filter((p) => p.date);
+    const zRoku = (d) => d.startsWith(String(y));
+    const prodeje = I().tituly.flatMap((t) => vyp.nakupy(poh.filter((p) => p.titul === t.id && ['buy', 'sell', 'split'].includes(p.type))).prodeje.filter((p) => zRoku(p.date)));
+    const us = new Set(I().tituly.filter((t) => (t.isin || '').startsWith('US')).map((t) => t.id));
+    const dividendy = sum(poh.filter((p) => p.type === 'dividend' && zRoku(p.date)), (p) => (us.has(p.titul) ? p.czk / 0.85 : p.czk));
+    const uroky = sum(poh.filter((p) => p.type === 'urok' && zRoku(p.date)), (p) => p.czk);
+    return vyp.danInvestic({ prodeje, dividendy, uroky }).doHranice;
+  }
+
+  function renderDane(m) {
+    const ted = Number(todayIso().slice(0, 4));
+    const roky = [...new Set([ted, ...I().pohyby.map((p) => Number(p.date.slice(0, 4)))])].sort((a, b) => b - a);
+    const y = roky.includes(rokDani) ? rokDani : ted;
+    const d = daneRoku(y);
+    const limit = parametry(y).priznani;
+    const foceni = api.bizPrijmy(y);
+    const dohromady = d.doHranice + foceni;
+    const podava = dohromady > limit;
+    const dnes = todayIso();
+    const volno = m.drzim.filter((s) => s.t.rezim === 'kusy').map((s) => {
+      const cena = s.kusy ? (s.hodnota || 0) / s.kusy : 0;
+      const dalsi = s.otevrene.find((l) => dnes <= vyp.plusMesicu(l.date, 36));
+      return { t: s.t, hodnota: s.hodnota || 0, hotove: sum(s.otevrene.filter((l) => dnes > vyp.plusMesicu(l.date, 36)), (l) => l.qty * cena), dalsi: dalsi && vyp.plusMesicu(dalsi.date, 36) };
+    });
+    return [
+      roky.length > 1 && seg(roky.map((r) => [r, String(r)]), y, (r) => { rokDani = Number(r); api.renderAll(); }, 'Rok'),
+      h('div', { class: 'tiles' },
+        tile({ icon: 'c-receipt', color: 'amber', label: 'Daň z investic', value: fmtCzk(podava ? d.celkem : 0), note: podava ? '15 %, patří do přiznání' : 'přiznání zatím nepodáváš' }),
+        tile({ icon: 'c-chart', color: 'blue', label: `Prodáno v roce ${y}`, value: fmtCzk(d.prodano), note: d.vsePodLimitem ? `bez daně ještě ${fmtCzk(d.zbyvaDoLimitu)}` : 'přes 100 000 Kč, rozhodují 3 roky' }),
+        tile({ icon: 'c-wallet', color: 'green', label: 'Dividendy', value: fmtCzk(d.dividendy), note: d.srazeno ? `v USA strženo asi ${fmtCzk(d.srazeno)}` : 'před zdaněním' }),
+        tile({ icon: 'c-bank', color: 'teal', label: 'Úroky z volných peněz', value: fmtCzk(d.uroky), note: 'Trading 212 je za tebe nedaní' })),
+      panel({ title: podava ? `Za rok ${y} podáváš přiznání` : 'Do hranice pro přiznání', color: 'amber', note: `Sčítá se focení (${fmtCzk(foceni)}) a z investic zahraniční dividendy, úroky a neosvobozené prodeje (${fmtCzk(d.doHranice)}). Hranice vedle zaměstnání je za rok ${y} ${fmtCzk(limit)}.` },
+        bar(dohromady / limit, 'Příjmy vedle zaměstnání'),
+        h('div', { class: 'goal-foot' }, h('span', { text: `${fmtCzk(dohromady)} z ${fmtCzk(limit)}` }), h('strong', { text: podava ? 'podáváš' : `zbývá ${fmtCzk(limit - dohromady)}` })),
+        podava && h('ul', { class: 'hints' },
+          rada('i-file', 'Dividendy a úroky ze zahraničí:', 'paragraf 8, uvádí se hrubé. Daň sraženou v USA si odečteš přes přílohu č. 3, nejvýš 15\u00a0%.'),
+          rada('i-file', 'Zisk z prodejů:', 'paragraf 10, příloha č. 2. Cizí měnu přepočítej jednotným kurzem finanční správy.'),
+          rada('i-alert', '', 'Tady počítám měsíčním tržním kurzem, od přiznání se to o pár korun liší. Přesný roční výpis si stáhni z Trading 212.'))),
+      volno.length > 0 && panel({ title: 'Kdy půjde prodat bez daně', note: 'Každý nákup je po 3 letech bez daně. Mladší taky, když za celý rok prodáš nejvýš za 100 000 Kč. Počítá se celá částka z prodeje, ne zisk.' },
+        h('div', { class: 'rows' }, volno.map((x) => h('div', { class: 'row' }, icoBox('c-shield'),
+          h('span', { class: 'row-main' }, h('b', { text: x.t.nazev }), h('span', { text: x.dalsi ? `další nákup bude volný ${fmtDate(x.dalsi)}` : 'všechno už je volné' })),
+          h('span', { class: 'row-num' }, h('b', { text: fmtCzk(x.hotove) }), h('span', { text: `z ${fmtCzk(x.hodnota)}` })))))),
+    ];
+  }
+
+  function topbar() {
+    const m = souhrn();
+    return { title: 'Investice', sub: m.hodnota ? `${m.drzim.length} ${skloneni(m.drzim.length, 'položka', 'položky', 'položek')} za ${fmtCzk(m.hodnota)}` : 'portfolio, předpověď, cíle a daně' };
+  }
+
+  return {
+    ensure, zaloz, fresh, souhrn, zapisDen, start, render, topbar, cile, kartaCile, vyhled, jinePrijmy, vek, daneRoku,
+    upravUcet, upravDluh, upravTitul, upravCil, pripojT212, kdyMesic, mesicneInvest, mesicneNaCile, volneNaUctu, UCTY,
+    settings: S, open: (t) => { tab = t; }, otevriTitul: (id) => { tab = 'portfolio'; otevreny = id; },
+    jeT212: () => !!t212Stav?.pripojeno,
+  };
+}

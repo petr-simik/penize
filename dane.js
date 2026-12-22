@@ -1,28 +1,33 @@
 /* ============================================================
    Daně a pojištění živnostníka na vedlejší činnost při zaměstnání
-   Jen výpočty – žádné okno, žádná data. Testy: node --test app/test
+   Jen výpočty - žádné okno, žádná data. Testy: node --test app/test
 
    Předpoklady (platí pro Petra, ukazují se i v aplikaci):
-   – podnikání je vedlejší činnost a celý rok trvá zaměstnání,
-   – slevu na poplatníka uplatňuje zaměstnavatel, takže z podnikání
+   - podnikání je vedlejší činnost a celý rok trvá zaměstnání,
+   - slevu na poplatníka uplatňuje zaměstnavatel, takže z podnikání
      jde celá daň 15 % (23 % až nad 36násobkem průměrné mzdy),
-   – zdravotní pojištění nemá minimum, platí za tebe zaměstnavatel,
-   – sociální pojištění jen nad rozhodnou částkou.
+   - zdravotní pojištění nemá minimum, platí za tebe zaměstnavatel,
+   - sociální pojištění jen nad rozhodnou částkou.
    ============================================================ */
 
-/* Čísla, která se mění každý rok. Nový rok se přidá sem – vláda je
+/* Čísla, která se mění každý rok. Nový rok se přidá sem - vláda je
    schvaluje nařízením obvykle v září předchozího roku. */
 export const ROKY = {
   2026: {
     prumernaMzda: 48967,
     rozhodna: 117521,   // rozhodná částka pro vedlejší činnost (zisk za celý rok)
     minVZ: 5387,        // minimální měsíční vyměřovací základ, vedlejší činnost
+    priznani: 20000,    // příjmy vedle zaměstnání (hrubé, § 7 až 10), nad které se podává přiznání
+    hlavni: { socialni: 5005, zdravotni: 3306, pausalniDan: 9162 },   // měsíční minima, kdyby focení bylo hlavní činnost
     zdroj: 'ČSSZ, Přehled nejdůležitějších údajů pro rok 2026',
   },
   2027: {
     prumernaMzda: 51663,
     rozhodna: 123992,
     minVZ: 5683,
+    priznani: 40000,    // novela platí poprvé pro příjmy roku 2027
+    hlavni: { socialni: 5281, zdravotni: 3488, pausalniDan: 9661 },
+    eetOd: '2027-02-01',
     zdroj: 'nařízení vlády schválené 21. 9. 2026 (Podnikatel.cz, Peníze.cz)',
   },
 };
@@ -37,7 +42,6 @@ export const SAZBY = {
 };
 
 export const LIMITY = {
-  priznani: 20000,        // hrubé příjmy z podnikání za rok, nad které zaměstnanec podává přiznání
   pausalStrop: 2000000,   // paušální výdaje se počítají nejvýš z těchto příjmů
   dph: 2000000,           // obrat za kalendářní rok, nad který vzniká registrace k DPH
   dphHned: 2536500,       // obrat, od kterého je člověk plátcem hned
@@ -46,7 +50,7 @@ export const LIMITY = {
 
 // Procento paušálních výdajů podle druhu příjmu (§ 7 odst. 7 ZDP).
 export const PAUSALY = [
-  [60, 'Živnost (kromě řemeslné) – focení, obchod'],
+  [60, 'Živnost (kromě řemeslné) - focení, obchod'],
   [80, 'Řemeslná živnost nebo zemědělství'],
   [40, 'Jiná samostatná činnost, třeba autorská práva mimo živnost'],
   [30, 'Pronájem majetku v podnikání'],
@@ -86,10 +90,12 @@ export function rozhodnaZaMesice(rozhodna, mesice) {
 
 /* Daň a pojištění za rok. Vrátí obě varianty výdajů (paušál i skutečné)
    a tu, která se použije: vybranou, nebo při „auto“ tu levnější. */
-export function spocitej({ rok, prijmy = 0, vydaje = 0, mesice = 12, rezim = 'auto', pausal = 60 }) {
+export function spocitej({ rok, prijmy = 0, vydaje = 0, mesice = 12, rezim = 'auto', pausal = 60, jine = 0 }) {
   const par = parametry(rok);
   const hranice = rozhodnaZaMesice(par.rozhodna, mesice);
-  const priznani = prijmy > LIMITY.priznani;
+  // Do hranice se sčítají všechny příjmy vedle zaměstnání, tedy i zahraniční
+  // dividendy, úroky a neosvobozené prodeje akcií („jine“ hlásí Investice).
+  const priznani = prijmy + jine > par.priznani;
 
   const varianta = (druh, v) => {
     const zisk = prijmy - v;
@@ -112,7 +118,7 @@ export function spocitej({ rok, prijmy = 0, vydaje = 0, mesice = 12, rezim = 'au
   const v = druh === 'pausal' ? P : S;
 
   return {
-    rok, par, mesice, hranice, prijmy, priznani, pausalPct: pausal, rezim,
+    rok, par, mesice, hranice, prijmy, jine, limitPriznani: par.priznani, priznani, pausalPct: pausal, rezim,
     pausal: P, skutecne: S, lepsi, ...v,
   };
 }
@@ -142,8 +148,8 @@ export function skoky(v) {
   if (!v.priznani) {
     out.push({
       co: 'priznani',
-      zbyva: LIMITY.priznani - v.prijmy,
-      pridej: Math.round(ziskPri(LIMITY.priznani) * SAZBY.dan),
+      zbyva: v.limitPriznani - v.prijmy - v.jine,
+      pridej: Math.round(ziskPri(Math.max(0, v.limitPriznani - v.jine)) * SAZBY.dan),
     });
   }
   if (!v.socPovinne && v.mesice > 0 && v.hranice > 0) {
@@ -162,19 +168,19 @@ export function skoky(v) {
 }
 
 /* Kolik odložit z jednotlivých plateb. Každá platba nese přesně to, o co
-   se s ní zvedla daň a pojištění za rok – v pořadí, jak peníze přišly,
+   se s ní zvedla daň a pojištění za rok - v pořadí, jak peníze přišly,
    s výdaji zapsanými do toho dne. Součet sedí na celkovou částku za rok
    (u paušálu přesně, u skutečných výdajů po odečtení pozdějších výdajů). */
-export function rozpisRezerv({ rok, prijmy, vydaje = [], mesice = 12, rezim = 'auto', pausal = 60 }) {
+export function rozpisRezerv({ rok, prijmy, vydaje = [], mesice = 12, rezim = 'auto', pausal = 60, jine = 0 }) {
   const serazene = [...prijmy].sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.poradi ?? 0) - (b.poradi ?? 0));
   const vyd = [...vydaje].sort((a, b) => (a.date || '').localeCompare(b.date || ''));
   const out = new Map();
   let kumP = 0;
   for (const it of serazene) {
     const kumV = vyd.filter((x) => (x.date || '') <= (it.date || '')).reduce((s, x) => s + (x.castka || 0), 0);
-    const pred = spocitej({ rok, prijmy: kumP, vydaje: kumV, mesice, rezim, pausal }).celkem;
+    const pred = spocitej({ rok, prijmy: kumP, vydaje: kumV, mesice, rezim, pausal, jine }).celkem;
     kumP += it.castka || 0;
-    const po = spocitej({ rok, prijmy: kumP, vydaje: kumV, mesice, rezim, pausal }).celkem;
+    const po = spocitej({ rok, prijmy: kumP, vydaje: kumV, mesice, rezim, pausal, jine }).celkem;
     out.set(it.id, Math.max(0, po - pred));
   }
   return out;
@@ -188,6 +194,39 @@ export function zalohyPristiRok(v) {
     ? Math.ceil(Math.max(Math.ceil(v.socVZ / v.mesice), dalsi.minVZ) * SAZBY.socialni)
     : 0;
   return { socialni, dan: v.dan > LIMITY.zalohyDan };
+}
+
+/* ------------------------------------------------------------
+   Focení jako hlavní příjem
+   Bez zaměstnání: slevu na poplatníka uplatňuje živnostník sám, ale platí
+   pojištění aspoň z minima. Vedle toho se počítá paušální daň (jedna
+   měsíční platba za daň i obě pojištění) a vezme se výhodnější.
+   ------------------------------------------------------------ */
+export const SLEVA_POPLATNIK = 30840;
+export function hlavniCinnost({ rok, prijmy, vydaje = 0, pausal = 60 }) {
+  const par = parametry(rok);
+  const pausalni = Math.min(prijmy, LIMITY.pausalStrop) * pausal / 100;
+  const zisk = Math.max(0, prijmy - Math.max(pausalni, vydaje));
+  const dan = Math.max(0, Math.round(zisk * SAZBY.dan) - SLEVA_POPLATNIK);
+  const soc = Math.max(Math.ceil(zisk * SAZBY.socialniZaklad * SAZBY.socialni), par.hlavni.socialni * 12);
+  const zdr = Math.max(Math.ceil(zisk * SAZBY.zdravotniZaklad * SAZBY.zdravotni), par.hlavni.zdravotni * 12);
+  const bezne = dan + soc + zdr;
+  // První pásmo: příjmy do 1 mil., se 60% paušálem do 1,5 mil. Kč.
+  const smiPausalni = prijmy <= (pausal >= 60 ? 1500000 : 1000000);
+  const jednou = par.hlavni.pausalniDan * 12;
+  const druh = smiPausalni && jednou < bezne ? 'pausalni' : 'bezne';
+  const odvody = druh === 'pausalni' ? jednou : bezne;
+  return { rok, prijmy, vydaje, dan, soc, zdr, bezne, pausalniDan: smiPausalni ? jednou : null, druh, odvody, cisty: prijmy - vydaje - odvody };
+}
+/* Kolik musí focení za rok vyfakturovat, aby po nákladech a odvodech zbylo
+   tolik, kolik je potřeba na život. */
+export function potrebnyObrat({ rok, cisty, vydaje = 0, pausal = 60 }) {
+  let lo = 0, hi = 20e6;
+  for (let i = 0; i < 60; i++) {
+    const mid = (lo + hi) / 2;
+    if (hlavniCinnost({ rok, prijmy: mid, vydaje, pausal }).cisty < cisty) lo = mid; else hi = mid;
+  }
+  return Math.ceil(hi);
 }
 
 /* ------------------------------------------------------------
