@@ -9,8 +9,8 @@
    - každá věta nese číslo, období a zdroj,
    - žádné celkové skóre ani rada koupit nebo prodat.
    ============================================================ */
-import { dnuMezi, plusMesicu } from './vypocty.js?v=mxz6x5u1';
-import { pct, cislo } from './ui.js?v=mxz6x5u1';
+import { dnuMezi, plusMesicu } from './vypocty.js?v=mxzuaraq';
+import { pct, cislo } from './ui.js?v=mxzuaraq';
 
 const DEN = 864e5;
 const isoZ = (s, posun = 0) => new Date((s + posun) * 1000).toISOString().slice(0, 10);

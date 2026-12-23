@@ -3,9 +3,9 @@
 // Data ani GitHub se tu neřeší - ty si hlídá aplikace sama.
 
 // Při publikování k názvu přibude verze (verze.js), takže každé vydání má vlastní mezipaměť.
-const CACHE = 'penize-mxz6x5u1';
+const CACHE = 'penize-mxzuaraq';
 const SHELL = [
-  './', 'index.html', 'styles.css', 'app.js', 'prehled.js', 'investice.js', 'trh.js', 'trh-vypocty.js', 'vypocty.js', 'ui.js',
+  './', 'index.html', 'styles.css', 'app.js', 'prehled.js', 'investice.js', 'conseq.js', 'trh.js', 'trh-vypocty.js', 'vypocty.js', 'ui.js',
   'podnikani.js', 'sifra.js', 'dane.js', 'doklady.js', 'faktury.js', 'logo.js', 'qr.js', 'manifest.webmanifest',
   'favicon.svg', 'ikona-180.png', 'ikona-192.png', 'ikona-512.png',
   'fonts/manrope-latin.woff2', 'fonts/manrope-latin-ext.woff2',

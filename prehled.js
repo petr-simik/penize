@@ -3,8 +3,8 @@
    co teď udělat a kam to celé míří. Nic si nepočítá sama,
    skládá to, co ví Měsíc, Podnikání a Investice.
    ============================================================ */
-import * as vyp from './vypocty.js?v=mxz6x5u1';
-import { h, ico, icoBox, pct, cislo, tile, panel, seg, btn, openForm, timeChart, legend } from './ui.js?v=mxz6x5u1';
+import * as vyp from './vypocty.js?v=mxzuaraq';
+import { h, ico, icoBox, pct, cislo, tile, panel, seg, btn, openForm, timeChart, legend } from './ui.js?v=mxzuaraq';
 
 export function createPrehled(api) {
   const { fmtCzk, fmtDate, parseNum, todayIso, skloneni, toast, snapshot, undo } = api;
@@ -25,7 +25,7 @@ export function createPrehled(api) {
     const s = inv().souhrn();
     const ucty = s.ucty.filter((u) => !u.auto);
     const dluhy = s.dluhy;
-    const fondy = s.vsechny.filter((x) => x.t.rezim === 'hodnota');
+    const fondy = s.vsechny.filter((x) => x.t.rezim === 'hodnota' && !x.t.fondy);   // Conseq má hodnotu z přehledu
     const values = {};
     for (const u of ucty) values['u:' + u.id] = u.zustatek;
     for (const d of dluhy) values['d:' + d.id] = d.ted;

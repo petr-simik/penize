@@ -1,10 +1,10 @@
 /* ============================================================
    Přehled příjmů a výdajů - logika aplikace
    ============================================================ */
-import { createBusiness } from './podnikani.js?v=mxz6x5u1';
-import { createInvest } from './investice.js?v=mxz6x5u1';
-import { createPrehled } from './prehled.js?v=mxz6x5u1';
-import { klicZHesla, zasifruj, rozsifruj, jeObalka, ulozKlic, nactiKlic, zapomenKlic, SifraError, MIN_HESLO } from './sifra.js?v=mxz6x5u1';
+import { createBusiness } from './podnikani.js?v=mxzuaraq';
+import { createInvest } from './investice.js?v=mxzuaraq';
+import { createPrehled } from './prehled.js?v=mxzuaraq';
+import { klicZHesla, zasifruj, rozsifruj, jeObalka, ulozKlic, nactiKlic, zapomenKlic, SifraError, MIN_HESLO } from './sifra.js?v=mxzuaraq';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -4354,6 +4354,12 @@ function planZRozpoctu() {
   };
 }
 
+/* Položky spoření pro investice: jak se jmenují (nebo jak se jmenuje ta s daným id)
+   a kolik se na nich od nějakého dne opravdu zaplatilo. */
+const polozkySporeni = () => data.periods.flatMap((p) => p.blocks.filter((b) => kindOf(b) === 'sporeni').flatMap((b) => b.items)).filter((it) => it.label?.trim());
+const sporeniRozpoctu = (id) => [...new Set(polozkySporeni().filter((it) => !id || it.id === id).map((it) => it.label.trim()))];
+const zaplacenoOd = (label, od) => (label && od ? polozkySporeni().filter((it) => it.label.trim() === label && it.paid && it.paidAt > od).reduce((s, it) => s + (it.actual ?? it.plan ?? 0), 0) : 0);
+
 function souhrnMesice() {
   const p = periodForDate(todayIso());
   const konci = daysUntil(p.to);
@@ -4398,6 +4404,7 @@ function souhrnMesice() {
     get storageMode() { return storageMode; },
     save, renderAll, toast, snapshot, undo, skloneni, fmtCzk, fmtDate, parseNum, todayIso, uid, confirmDelete,
     plan: planZRozpoctu,
+    zaplacenoOd, sporeniRozpoctu,
     dane: () => biz.dluhNaDanich(),
     bizPrijmy: (y) => (biz.active() ? biz.rok(y).prijmy : 0),
   });

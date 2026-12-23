@@ -3,10 +3,11 @@
    Data: data.invest. Výpočty jsou ve vypocty.js, tady je okno.
    Klíč k Trading 212 tu nikdy není, ten zná jen server v počítači.
    ============================================================ */
-import * as vyp from './vypocty.js?v=mxz6x5u1';
-import { hlavniCinnost, potrebnyObrat, parametry } from './dane.js?v=mxz6x5u1';
-import { h, ico, icoBox, pct, cislo, kratce, tile, panel, bar, seg, btn, openForm, timeChart, legend } from './ui.js?v=mxz6x5u1';
-import { createTrh } from './trh.js?v=mxz6x5u1';
+import * as vyp from './vypocty.js?v=mxzuaraq';
+import { hlavniCinnost, potrebnyObrat, parametry } from './dane.js?v=mxzuaraq';
+import { h, ico, icoBox, pct, cislo, kratce, tile, panel, bar, seg, btn, openForm, timeChart, legend } from './ui.js?v=mxzuaraq';
+import { createTrh } from './trh.js?v=mxzuaraq';
+import { ctiPrehled, hodnotaUctu, komuPatri } from './conseq.js?v=mxzuaraq';
 
 const DRUHY = {
   etf: 'ETF', akcie: 'Akcie', fond: 'Podílový fond', krypto: 'Krypto',
@@ -121,17 +122,23 @@ export function createInvest(api) {
     const dividendy = sum(poh.filter((p) => p.type === 'dividend'), (p) => p.czk);
     let hodnota = null, naklad = null, odhad = false, toky = [], kusy = null, bezCeny = false;
     if (t.rezim === 'hodnota') {
-      if (t.hodnota != null) {
+      if (t.fondy) {
+        // Přehled z Consequ: kusy krát poslední cena a k tomu, co od té doby odešlo z rozpočtu.
+        const navic = api.zaplacenoOd(t.rozpocet, t.hodnotaAt);
+        hodnota = hodnotaUctu(t, kurz) + navic;
+        naklad = t.vlozeno == null ? null : t.vlozeno + navic;
+        odhad = navic > 0;
+      } else if (t.hodnota != null) {
         const konec = t.do && t.do < dnes ? t.do : dnes;
         const k = t.hodnotaAt && t.mesicne ? mesicuOd(t.hodnotaAt, konec) : 0;
         hodnota = t.hodnota + k * (t.mesicne || 0);
         naklad = t.vlozeno == null ? null : t.vlozeno + k * (t.mesicne || 0);
         odhad = k > 0;
-        // Vklady chodily pravidelně, rozložíme je rovnoměrně od začátku.
-        if (t.od && naklad != null) {
-          const n = Math.max(1, mesicuOd(t.od, dnes));
-          toky = Array.from({ length: n }, (_, i) => ({ datum: vyp.plusMesicu(t.od, i), castka: -naklad / n }));
-        }
+      }
+      // Vklady chodily pravidelně, rozložíme je rovnoměrně od začátku.
+      if (t.od && naklad != null) {
+        const n = Math.max(1, mesicuOd(t.od, dnes));
+        toky = Array.from({ length: n }, (_, i) => ({ datum: vyp.plusMesicu(t.od, i), castka: -naklad / n }));
       }
     } else {
       if (t.zdroj === 't212') { hodnota = t.hodnota; naklad = t.naklad; kusy = t.kusy; }
@@ -251,7 +258,7 @@ export function createInvest(api) {
       } catch { /* příště */ }
     }
   }
-  const menyTitulu = () => [...new Set(I().tituly.flatMap((t) => [t.mena === 'GBX' ? 'GBP' : t.mena, t.cenaMena]).filter((m) => m && m !== 'CZK'))].map((m) => `${m}CZK=X`);
+  const menyTitulu = () => [...new Set(I().tituly.flatMap((t) => [t.mena === 'GBX' ? 'GBP' : t.mena, t.cenaMena, ...(t.fondy || []).map((f) => f.mena)]).filter((m) => m && m !== 'CZK'))].map((m) => `${m}CZK=X`);
 
   async function nactiT212() {
     const raw = await dotaz('/api/t212/nacti', { method: 'POST' });
@@ -271,6 +278,27 @@ export function createInvest(api) {
     await doplnSymboly();
   }
 
+  /* Ceny fondů z webu Consequ. Ven jde jen ISIN fondu, nikdy kusy ani částky. */
+  const fondyConseq = () => I().tituly.flatMap((t) => t.fondy || []);
+  async function nactiConseq() {
+    const hledat = new Map(fondyConseq().map((f) => [f.isin, f.slug || '']));
+    const nove = await Promise.all([...hledat].map(([isin, slug]) => dotaz(`/api/kurzy/conseq?isin=${isin}&fond=${slug}`).catch((chyba) => ({ isin, chyba }))));
+    for (const n of nove) {
+      if (n.chyba) continue;
+      for (const f of fondyConseq()) if (f.isin === n.isin && (!f.cenaAt || n.at >= f.cenaAt)) Object.assign(f, { cena: n.cena, mena: n.mena, cenaAt: n.at, slug: n.slug, ter: n.ter ?? f.ter ?? null });
+    }
+    for (const t of I().tituly) if (t.fondy) prepoctiUcet(t);
+    const spatne = nove.find((n) => n.chyba);
+    if (spatne) throw spatne.chyba;
+  }
+  // Součet a poplatek fondů se drží i přímo u investice, počítá s nimi zbytek aplikace.
+  function prepoctiUcet(t) {
+    t.hodnota = hodnotaUctu(t, kurz);
+    const vaha = (f) => f.kusy * f.cena * (f.mena === 'CZK' ? 1 : kurz(f.mena) || f.kurz || 0);
+    const znam = t.fondy.filter((f) => f.ter != null);
+    if (znam.length === t.fondy.length && sum(znam, vaha) > 0) t.ter = Math.round(sum(znam, (f) => vaha(f) * f.ter) / sum(znam, vaha) * 100) / 100;
+  }
+
   async function obnov({ potichu = false } = {}) {
     if (!naPocitaci() || nacitam) return;
     nacitam = true;
@@ -285,6 +313,7 @@ export function createInvest(api) {
         const nove = menyTitulu().filter((m) => !I().hist[m]);
         if (nove.length) await nactiKurzy(nove);
       }
+      if (fondyConseq().length) { try { await nactiConseq(); } catch (err) { chyba = chyba || err.message; } }
       I().nacteno = new Date().toISOString();
     } catch (err) { chyba = chyba || err.message; }
     nacitam = false;
@@ -302,7 +331,7 @@ export function createInvest(api) {
     try { t212Stav = await dotaz('/api/t212'); } catch { return; }
     const i = I();
     const stare = !i.nacteno || Date.now() - Date.parse(i.nacteno) > 36e5;
-    if (stare && (t212Stav.pripojeno || i.tituly.some((t) => t.symbol))) obnov({ potichu: true });
+    if (stare && (t212Stav.pripojeno || i.tituly.some((t) => t.symbol || t.fondy))) obnov({ potichu: true });
   }
 
   function pripojT212() {
@@ -371,6 +400,7 @@ export function createInvest(api) {
   function upravTitul(t) {
     const auto = t?.zdroj === 't212';
     const jeHodnota = (v) => v.rezim === 'hodnota';
+    const zPrehledu = !!t?.fondy;   // hodnotu, datum a poplatek má z Consequ
     const stav = t && stavTitulu(t);
     form({
       title: t ? t.nazev : 'Přidat investici', color: 'blue',
@@ -379,13 +409,14 @@ export function createInvest(api) {
         { key: 'nazev', label: 'Název', required: true, placeholder: 'třeba Vanguard FTSE All-World' },
         { key: 'druh', label: 'Druh', type: 'volba', options: Object.entries(DRUHY) },
         !auto && { key: 'symbol', label: 'Zkratka na burze nebo ISIN', when: (v) => !jeHodnota(v), placeholder: 'VWCE.DE', hint: 'Podle ní si stáhnu cenu.' },
-        !auto && { key: 'hodnota', label: 'Hodnota teď', type: 'kc', half: true, when: jeHodnota, required: true },
-        !auto && { key: 'vlozeno', label: 'Celkem vloženo', type: 'kc', half: true, when: jeHodnota },
-        !auto && { key: 'hodnotaAt', label: 'Ke dni', type: 'datum', half: true, when: jeHodnota },
+        !auto && !zPrehledu && { key: 'hodnota', label: 'Hodnota teď', type: 'kc', half: true, when: jeHodnota, required: true },
+        !auto && { key: 'vlozeno', label: 'Celkem vloženo', type: 'kc', half: true, when: jeHodnota, hint: zPrehledu ? VLOZENO : null },
+        zPrehledu && { key: 'rozpocet', label: 'Vklady beru z rozpočtu', type: 'volba', options: volbyRozpoctu(t.rozpocet) },
+        !auto && !zPrehledu && { key: 'hodnotaAt', label: 'Ke dni', type: 'datum', half: true, when: jeHodnota },
         !auto && { key: 'mesicne', label: 'Posílám měsíčně', type: 'kc', half: true, when: jeHodnota },
         !auto && { key: 'od', label: 'Začátek', type: 'datum', half: true, when: jeHodnota, hint: 'Pro výpočet výnosu za rok' },
         !auto && { key: 'do', label: 'Plánovaný konec', type: 'datum', half: true, when: jeHodnota, hint: 'Když je na dobu určitou' },
-        { key: 'ter', label: 'Roční poplatek', type: 'procento', half: true, hint: 'U ETF se jmenuje TER' },
+        !zPrehledu && { key: 'ter', label: 'Roční poplatek', type: 'procento', half: true, hint: 'U ETF se jmenuje TER' },
         { key: 'cilPodil', label: 'Cílový podíl', type: 'procento', half: true, hint: 'Pak poradím, kam poslat další peníze' },
       ].filter(Boolean),
       values: t
@@ -394,6 +425,10 @@ export function createInvest(api) {
       onSave: (v) => {
         const cist = { nazev: v.nazev, druh: v.druh, ter: v.ter ?? null, cilPodil: v.cilPodil ?? null };
         if (auto) cist.vlastniNazev = v.nazev;
+        else if (zPrehledu) {
+          const rozpocet = v.rozpocet || null;
+          Object.assign(cist, { ter: t.ter ?? null, rozpocet, vlozeno: v.vlozeno == null ? null : v.vlozeno - api.zaplacenoOd(rozpocet, t.hodnotaAt), mesicne: v.mesicne ?? null, od: v.od || null, do: v.do || null });
+        }
         else if (jeHodnota(v)) Object.assign(cist, { hodnota: v.hodnota, vlozeno: v.vlozeno ?? null, hodnotaAt: v.hodnotaAt || todayIso(), mesicne: v.mesicne ?? null, od: v.od || null, do: v.do || null });
         else cist.symbol = v.symbol ? String(v.symbol).toUpperCase() : null;
         const id = t?.id || uid();
@@ -406,6 +441,67 @@ export function createInvest(api) {
         if (novySymbol) overSymbol(id);
       },
       onDelete: t && !auto && (() => zmen((i) => { i.tituly = i.tituly.filter((x) => x.id !== t.id); i.pohyby = i.pohyby.filter((p) => p.titul !== t.id); }, 'Investice je pryč')),
+    });
+  }
+
+  /* ---------- přehled účtu z Můj Conseq ---------- */
+  const VLOZENO = 'Všechno, co jsi poslal, i se vstupním poplatkem.';
+  const volbyRozpoctu = (ted) => [['', 'Nic, zapíšu je sám'], ...[...new Set([...api.sporeniRozpoctu(), ted].filter(Boolean))].map((x) => [x, x])];
+
+  function nahrajConseq() {
+    const input = h('input', { type: 'file', accept: '.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', multiple: true, hidden: true });
+    input.addEventListener('change', async () => {
+      const soubory = [...input.files];
+      input.remove();
+      const fronta = [];
+      for (const f of soubory) {
+        try { fronta.push({ ...(await ctiPrehled(await f.arrayBuffer())), at: isoDen(new Date(f.lastModified)) }); }
+        catch (err) { toast(err.message); return; }
+      }
+      dalsiPrehled(fronta);
+    });
+    document.body.append(input);
+    input.click();
+  }
+  const isoDen = (d) => { const dnes = todayIso(); const x = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; return x > dnes ? dnes : x; };
+
+  /* Každý soubor je jedna smlouva. Kam patří, navrhnu sám, ale potvrzuje to člověk. */
+  function dalsiPrehled(fronta) {
+    const [p, ...zbytek] = fronta;
+    if (!p) { if (naPocitaci()) obnov({ potichu: true }); return; }
+    const kandidati = I().tituly.filter((t) => t.zdroj !== 't212' && t.rezim === 'hodnota');
+    const muj = komuPatri(kandidati, p, (t) => stavTitulu(t).hodnota);
+    const mam = kandidati.some((t) => t.fondy || /conseq/i.test(t.nazev));
+    const stav = muj && stavTitulu(muj);
+    const label = (t) => t.rozpocet || api.sporeniRozpoctu(t.id.slice(2)).find((x) => /conseq/i.test(x)) || '';
+    const nova = (v) => v.kam === 'nova';
+    form({
+      title: 'Přehled z Consequ', color: 'blue', submit: zbytek.length ? 'Uložit a další' : 'Uložit',
+      note: `${p.fondy.map((f) => `${f.nazev}: ${cislo(f.kusy, f.kusy % 1 ? 3 : 0)} ks`).join(', ')}. S hotovostí ${fmtCzk(p.hotovost)} celkem ${fmtCzk(p.celkem)}.`,
+      fields: [
+        { key: 'kam', label: 'Kam to patří', type: 'volba', options: [...kandidati.map((t) => [t.id, `${t.nazev}, teď ${fmtCzk(stavTitulu(t).hodnota)}`]), ['nova', 'Nová investice']] },
+        { key: 'nazev', label: 'Název', required: true, half: true, when: nova },
+        { key: 'druh', label: 'Druh', type: 'volba', half: true, when: nova, options: Object.entries(DRUHY) },
+        { key: 'vlozeno', label: 'Celkem vloženo', type: 'kc', half: true, hint: `${VLOZENO} Bez toho nespočítám zisk.` },
+        { key: 'at', label: 'Staženo dne', type: 'datum', half: true, required: true },
+        { key: 'rozpocet', label: 'Další vklady beru z rozpočtu', type: 'volba', options: volbyRozpoctu(muj?.rozpocet) },
+      ],
+      values: {
+        kam: muj?.id || 'nova', nazev: mam ? 'Conseq DIP' : 'Conseq', druh: mam ? 'dip' : 'fond', at: p.at,
+        vlozeno: cele(stav?.naklad ?? null), rozpocet: muj ? label(muj) : '',
+      },
+      onSave: (v) => {
+        zmen((i) => {
+          let t = i.tituly.find((x) => x.id === v.kam);
+          if (!t) i.tituly.push(t = { id: uid(), zdroj: 'rucne', rezim: 'hodnota', druh: v.druh, nazev: v.nazev, mesicne: null });
+          const stare = new Map((t.fondy || []).map((f) => [f.isin, f]));
+          t.fondy = p.fondy.map((f) => { const s = stare.get(f.isin); return { ...f, slug: s?.slug || null, ter: s?.ter ?? null, cenaAt: null }; });
+          Object.assign(t, { hotovost: p.hotovost, hodnotaAt: v.at, vlozeno: v.vlozeno ?? null, rozpocet: v.rozpocet || null });
+          prepoctiUcet(t);
+        }, 'Přehled je uložený');
+        // Až se tohle okno zavře, otevře se další smlouva.
+        setTimeout(() => dalsiPrehled(zbytek), 0);
+      },
     });
   }
 
@@ -581,7 +677,7 @@ export function createInvest(api) {
     ensure();
     const m = souhrn();
     const obsah = { portfolio: renderPortfolio, trh: trh.render, predpoved: renderPredpoved, cile: renderCile, dane: renderDane }[tab](m);
-    const lzeObnovit = tab === 'portfolio' && naPocitaci() && (t212Stav?.pripojeno || I().tituly.some((t) => t.symbol));
+    const lzeObnovit = tab === 'portfolio' && naPocitaci() && (t212Stav?.pripojeno || I().tituly.some((t) => t.symbol || t.fondy));
     host.replaceChildren(
       h('div', { class: 'view-bar' },
         seg([['portfolio', 'Portfolio'], ['trh', 'Trh'], ['predpoved', 'Předpověď'], ['cile', 'Cíle'], ['dane', 'Daně']], tab, (k) => { tab = k; api.renderAll(); scrollTo(0, 0); }, 'Části investic'),
@@ -622,6 +718,7 @@ export function createInvest(api) {
     out.push(panel({ title: 'Co držím', note: m.drzim.length ? 'Kliknutím otevřeš nákupy, poplatky a kdy půjde prodat bez daně' : null }, seznamTitulu(m)));
     out.push(renderSlozeni(m));
     if (naPocitaci()) out.push(renderT212());
+    out.push(renderConseq());
     return out;
   }
 
@@ -630,7 +727,7 @@ export function createInvest(api) {
     return h('div', { class: 'rows' }, [...m.drzim].sort((a, b) => (b.hodnota || 0) - (a.hodnota || 0)).map((s) => {
       const { t } = s;
       const on = otevreny === t.id;
-      const popis = [DRUHY[t.druh] || 'Investice', t.zdroj === 't212' && 'Trading 212', s.kusy ? `${cislo(s.kusy, s.kusy % 1 ? 3 : 0)} ks` : null, s.odhad && 'vklady od zápisu přičítám sám', s.bezCeny && s.kusy > 0 && 'cena chybí, počítám s nákupní'].filter(Boolean).join(' · ');
+      const popis = [DRUHY[t.druh] || 'Investice', t.zdroj === 't212' && 'Trading 212', s.kusy ? `${cislo(s.kusy, s.kusy % 1 ? 3 : 0)} ks` : null, t.fondy ? cenyFondu(t) : null, s.odhad && (t.fondy ? 'i s vklady z rozpočtu od posledního přehledu' : 'vklady od zápisu přičítám sám'), s.bezCeny && s.kusy > 0 && 'cena chybí, počítám s nákupní'].filter(Boolean).join(' · ');
       return [
         h('button', { type: 'button', class: 'row row-hold', 'aria-expanded': String(on), onclick: () => { otevreny = on ? null : t.id; api.renderAll(); } },
           icoBox(IKONY[t.druh] || 'c-chart'),
@@ -643,6 +740,8 @@ export function createInvest(api) {
       ];
     }));
   }
+
+  const cenyFondu = (t) => { const d = t.fondy.map((f) => f.cenaAt).filter(Boolean).sort(); return d.length ? `cena z ${fmtDate(d[0])}` : 'cena z přehledu'; };
 
   function detailTitulu(s) {
     const { t } = s;
@@ -668,6 +767,13 @@ export function createInvest(api) {
         t.do && ['Konec', `${fmtDate(t.do)}${doKonce ? `, za ${mesicText(doKonce)}` : ''}`],
       ]),
       konec,
+      t.fondy && h('div', { class: 'mini-wrap' }, h('table', { class: 'mini' },
+        h('thead', null, h('tr', null, ['Fond', 'Kusů', 'Hodnota', 'Cena', 'Ke dni'].map((x) => h('th', { text: x })))),
+        h('tbody', null,
+          t.fondy.map((f) => h('tr', null,
+            h('td', { text: f.nazev }), h('td', { text: cislo(f.kusy, f.kusy % 1 ? 3 : 0) }), h('td', { text: fmtCzk(hodnotaUctu({ fondy: [f] }, kurz)) }),
+            h('td', { text: `${cislo(f.cena, f.cena < 100 ? 4 : 2)} ${f.mena === 'CZK' ? 'Kč' : f.mena}` }), h('td', { text: fmtDate(f.cenaAt || t.hodnotaAt) }))),
+          h('tr', null, h('td', { text: 'Hotovost na účtu' }), h('td'), h('td', { text: fmtCzk(t.hotovost || 0) }), h('td'), h('td', { text: fmtDate(t.hodnotaAt) }))))),
       loty.length > 0 && h('details', null, h('summary', { text: `Nákupy, které držíš (${loty.length})` }),
         h('div', { class: 'mini-wrap' }, h('table', { class: 'mini' },
           h('thead', null, h('tr', null, ['Koupeno', 'Kusů', 'Za', 'Teď', 'Bez daně od'].map((x) => h('th', { text: x })))),
@@ -676,8 +782,8 @@ export function createInvest(api) {
             h('td', { class: trida(l.qty * cenaKus - l.czk), text: fmtCzk(l.qty * cenaKus) }),
             h('td', { text: bezDane(l) < dnes ? 'už teď' : fmtDate(bezDane(l)) }))))))),
       h('div', { class: 'row-actions' },
-        t.rezim === 'hodnota' ? btn('Zapsat novou hodnotu', () => upravTitul(t), { kind: 'primary' }) : t.zdroj !== 't212' && btn('Zapsat nákup nebo prodej', () => novyPohyb(t), { kind: 'primary' }),
-        t.rezim !== 'hodnota' && btn('Upravit', () => upravTitul(t))));
+        t.fondy ? btn('Nahrát nový přehled', nahrajConseq, { kind: 'primary' }) : t.rezim === 'hodnota' ? btn('Zapsat novou hodnotu', () => upravTitul(t), { kind: 'primary' }) : t.zdroj !== 't212' && btn('Zapsat nákup nebo prodej', () => novyPohyb(t), { kind: 'primary' }),
+        (t.fondy || t.rezim !== 'hodnota') && btn('Upravit', () => upravTitul(t))));
   }
 
   /* Minulost portfolia: kolik kusů jsem měl který měsíc krát tehdejší cena.
@@ -755,6 +861,17 @@ export function createInvest(api) {
       title: 'Trading 212',
       note: on ? `Připojeno jen pro čtení${at ? `, naposledy načteno ${fmtDate(at.slice(0, 10))}` : ''}. Klíč je zašifrovaný v tomhle počítači.` : 'Připoj účet a nákupy, dividendy, úroky i ceny se budou načítat samy.',
       action: on ? btn('Odpojit', odpojT212) : btn('Připojit', pripojT212, { kind: 'primary' }),
+    });
+  }
+
+  function renderConseq() {
+    const at = I().tituly.filter((t) => t.fondy).map((t) => t.hodnotaAt).sort()[0];
+    const stary = at && vyp.dnuMezi(at, todayIso()) > 100;
+    return panel({
+      title: 'Conseq',
+      note: at ? `Počty kusů z ${fmtDate(at)}, ceny fondů z webu Consequ ${naPocitaci() ? 'stahuju sám' : 'stahuje počítač'}. ${stary ? 'Je čas nahrát nový přehled.' : 'Nový přehled stačí nahrát jednou za čtvrt roku.'}`
+        : 'Přímé napojení nemá. V Můj Conseq stáhni přehled účtu jako Excel a nahraj ho sem, kusy i hodnotu si vezmu z něj. Soubor zůstane u tebe.',
+      action: btn(at ? 'Nahrát nový' : 'Nahrát přehled', nahrajConseq, { kind: at && !stary ? undefined : 'primary' }),
     });
   }
 
