@@ -11,8 +11,8 @@
    Výtah je schválně v poli bez id: při synchronizaci se bere vcelku, takže se
    nemůže smíchat cena z jednoho stažení s datem z druhého.
    ============================================================ */
-import * as t from './trh-vypocty.js?v=mxzuaraq';
-import { h, ico, icoBox, pct, cislo, panel, tile, bar, btn, timeChart } from './ui.js?v=mxzuaraq';
+import * as t from './trh-vypocty.js?v=mxzvqftc';
+import { h, ico, icoBox, pct, cislo, panel, tile, bar, btn, timeChart, krivka } from './ui.js?v=mxzvqftc';
 
 const SEZNAMY = [
   ['undervalued_large_caps', 'Velké firmy, které Yahoo řadí mezi levnější'],
@@ -180,18 +180,6 @@ export function createTrh(api, inv) {
   }
 
   /* ---------- přehled trhu ---------- */
-  function krivka(body) {
-    if (body.length < 2) return null;
-    const NS = 'http://www.w3.org/2000/svg';
-    const min = Math.min(...body), max = Math.max(...body), W = 200, V = 36;
-    const y = (c) => 3 + (1 - (c - min) / (max - min || 1)) * (V - 6);
-    const svg = document.createElementNS(NS, 'svg');
-    svg.setAttribute('viewBox', `0 0 ${W} ${V}`); svg.setAttribute('preserveAspectRatio', 'none'); svg.setAttribute('class', 'spark'); svg.setAttribute('aria-hidden', 'true');
-    const p = document.createElementNS(NS, 'path');
-    p.setAttribute('d', body.map((c, i) => `${i ? 'L' : 'M'}${(i / (body.length - 1) * W).toFixed(1)} ${y(c).toFixed(1)}`).join(''));
-    svg.append(p);
-    return svg;
-  }
   function kartaTrhu([symbol, nazev, popis, druh, jednotka], x) {
     const ukaz = (z) => {
       if (!z) return ['nevím', ''];

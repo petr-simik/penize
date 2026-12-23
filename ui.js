@@ -300,6 +300,19 @@ export function timeChart({ x, series, bands = [], popisX, osaX, znacky = [], he
   return host;
 }
 
+/* Malá křivka bez os, jen tvar vývoje. */
+export function krivka(body) {
+  if (body.length < 2) return null;
+  const min = Math.min(...body), max = Math.max(...body), W = 200, V = 36;
+  const y = (c) => 3 + (1 - (c - min) / (max - min || 1)) * (V - 6);
+  const svg = document.createElementNS(SVGNS, 'svg');
+  svg.setAttribute('viewBox', `0 0 ${W} ${V}`); svg.setAttribute('preserveAspectRatio', 'none'); svg.setAttribute('class', 'spark'); svg.setAttribute('aria-hidden', 'true');
+  const p = document.createElementNS(SVGNS, 'path');
+  p.setAttribute('d', body.map((c, i) => `${i ? 'L' : 'M'}${(i / (body.length - 1) * W).toFixed(1)} ${y(c).toFixed(1)}`).join(''));
+  svg.append(p);
+  return svg;
+}
+
 export function legend(items) {
   return h('ul', { class: 'legend' }, items.map(([color, text]) => h('li', { color }, h('i'), text)));
 }

@@ -1,10 +1,10 @@
 /* ============================================================
    Přehled příjmů a výdajů - logika aplikace
    ============================================================ */
-import { createBusiness } from './podnikani.js?v=mxzuaraq';
-import { createInvest } from './investice.js?v=mxzuaraq';
-import { createPrehled } from './prehled.js?v=mxzuaraq';
-import { klicZHesla, zasifruj, rozsifruj, jeObalka, ulozKlic, nactiKlic, zapomenKlic, SifraError, MIN_HESLO } from './sifra.js?v=mxzuaraq';
+import { createBusiness } from './podnikani.js?v=mxzvqftc';
+import { createInvest } from './investice.js?v=mxzvqftc';
+import { createPrehled } from './prehled.js?v=mxzvqftc';
+import { klicZHesla, zasifruj, rozsifruj, jeObalka, ulozKlic, nactiKlic, zapomenKlic, SifraError, MIN_HESLO } from './sifra.js?v=mxzvqftc';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];

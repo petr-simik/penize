@@ -1,4 +1,4 @@
-import { zasifrujSoubor, rozsifrujSoubor, jeSifrovany } from './sifra.js?v=mxzuaraq';
+import { zasifrujSoubor, rozsifrujSoubor, jeSifrovany } from './sifra.js?v=mxzvqftc';
 
 /* ============================================================
    Doklady: fotky účtenek a PDF faktur k záznamům v podnikání

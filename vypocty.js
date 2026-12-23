@@ -17,6 +17,66 @@ export function plusMesicu(iso, n) {
 }
 const zaokr = (x, k = 100) => Math.round(x * k) / k;
 
+/* ------------------------------------------------------------
+   Vývoj akcií po dnech
+   Kusy, které jsem ten den měl, krát cena toho dne. Vklady nejsou
+   výdělek, proto se od změny hodnoty odečítají: zisk za období =
+   hodnota na konci - hodnota na začátku - nákupy + prodeje.
+   tituly: [{ id, txs (jako u nakupy), rada: [[den, Kč za kus]] }]
+   od: začátek období. Počítá se od posledního obchodního dne, který
+   nebyl po něm, aby víkend a svátek nevadily.
+   ------------------------------------------------------------ */
+export const nejpozdeji = (rada, den) => { let i = rada.length - 1; while (i >= 0 && rada[i][0] > den) i--; return rada[i] || null; };
+export function vyvojDenni(tituly, od) {
+  const vse = [...new Set(tituly.flatMap((t) => t.rada.map((r) => r[0])))].sort();
+  const start = vse.filter((d) => d <= od).pop() || vse[0];
+  const dny = vse.filter((d) => d >= start);
+  const konec = dny[dny.length - 1];
+  const out = { dny, start, konec, hodnota: [], bezPohybu: [], zisk: 0, zaklad: 0, tituly: new Map(), chybi: [] };
+  if (dny.length < 2) return out;
+  const poradi = { split: 0, buy: 1, sell: 2 };
+  for (const t of tituly) {
+    const txs = t.txs.filter((x) => x.type in poradi).sort((a, b) => a.date.localeCompare(b.date) || poradi[a.type] - poradi[b.type]);
+    // Ceny z burzy jsou po rozdělení akcie přepočtené i zpětně, kusy proto taky.
+    let drzel = 0;
+    const kroky = txs.map((x) => {
+      const pred = drzel;
+      drzel = Math.max(0, drzel + (x.type === 'sell' ? -1 : 1) * (x.type === 'split' ? x.qty : Math.abs(x.qty || 0)));
+      return { den: x.date.slice(0, 10), kusy: drzel, krat: x.type === 'split' && pred > 0 ? drzel / pred : 1 };
+    });
+    const kusyDne = (den) => {
+      let k = 0, krat = 1;
+      for (const z of kroky) if (z.den <= den) k = z.kusy; else krat *= z.krat;
+      return k * krat < 1e-9 ? 0 : k * krat;
+    };
+    const vObdobi = txs.filter((x) => x.type !== 'split' && x.date.slice(0, 10) > start && x.date.slice(0, 10) <= konec);
+    if (!kusyDne(start) && !kusyDne(konec) && !vObdobi.length) continue;
+    const tok = (den) => vObdobi.reduce((s, x) => (x.date.slice(0, 10) <= den ? s + (x.type === 'sell' ? -1 : 1) * Math.abs(x.czk || 0) : s), 0);
+    // Bez ceny ve dnech, kdy jsem ho držel, se výsledek nedá spočítat. Radši přiznat než hádat.
+    if (dny.some((d) => kusyDne(d) && !nejpozdeji(t.rada, d))) { out.chybi.push(t.id); continue; }
+    const hodnota = dny.map((d) => { const k = kusyDne(d); return k ? k * nejpozdeji(t.rada, d)[1] : 0; });
+    const nakoupeno = vObdobi.reduce((s, x) => s + (x.type === 'buy' ? Math.abs(x.czk || 0) : 0), 0);
+    const zisk = hodnota[hodnota.length - 1] - hodnota[0] - tok(konec);
+    const zaklad = hodnota[0] + nakoupeno;
+    out.tituly.set(t.id, { zisk, zaklad, podil: zaklad > 0 ? zisk / zaklad : null, ceny: dny.map((d) => nejpozdeji(t.rada, d)?.[1] ?? null), naposledy: t.rada[t.rada.length - 1][0] });
+    out.zisk += zisk; out.zaklad += zaklad;
+    dny.forEach((d, n) => {
+      out.hodnota[n] = (out.hodnota[n] || 0) + hodnota[n];
+      out.bezPohybu[n] = (out.bezPohybu[n] || 0) + hodnota[0] + tok(d);
+    });
+  }
+  return out;
+}
+
+/* Trading 212 má burzu přímo ve své zkratce: ICGAd_EQ je Xetra, _US_EQ Amerika.
+   Jen burzy, u kterých je převod ověřený. */
+const BURZY = { US: '', d: '.DE', l: '.L', a: '.AS', m: '.MI' };
+export function symbolZTickeru(ticker) {
+  const m = /^([A-Z0-9]+?)(?:_(US)|([a-z]))_EQ$/.exec(ticker || '');
+  const burza = m && BURZY[m[2] || m[3]];
+  return burza == null ? null : m[1] + burza;
+}
+
 /* Roční výnos s ohledem na to, kdy peníze přišly (XIRR). Hledá se
    půlením intervalu, takže vždycky doběhne. null = nejde určit:
    žádný vklad, nebo je historie kratší než 30 dní (roční číslo
