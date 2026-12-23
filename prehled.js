@@ -3,8 +3,8 @@
    co teď udělat a kam to celé míří. Nic si nepočítá sama,
    skládá to, co ví Měsíc, Podnikání a Investice.
    ============================================================ */
-import * as vyp from './vypocty.js?v=mxzvqftc';
-import { h, ico, icoBox, pct, cislo, tile, panel, seg, btn, openForm, timeChart, legend } from './ui.js?v=mxzvqftc';
+import * as vyp from './vypocty.js?v=my06l9h1';
+import { h, ico, icoBox, pct, cislo, tile, tecky, veta, vlna, prstenec, panel, seg, btn, openForm, timeChart, legend } from './ui.js?v=my06l9h1';
 
 export function createPrehled(api) {
   const { fmtCzk, fmtDate, parseNum, todayIso, skloneni, toast, snapshot, undo } = api;
@@ -73,9 +73,7 @@ export function createPrehled(api) {
     if (dan > 0) add({ color: 'amber', icon: 'c-bank', title: 'Odlož na daně z focení', note: 'z plateb, které už přišly', num: fmtCzk(dan), go: () => api.goto('podnikani') });
     for (const t of api.terminy().filter((t) => vyp.dnuMezi(todayIso(), t.date) <= 60).slice(0, 2)) add({ color: 'amber', icon: 'i-file', title: t.title, note: zaKolik(t.date), go: () => api.goto('podnikani') });
     const rez = inv().cile().find((x) => x.c.typ === 'rezerva');
-    if (!m.chybi && rez && rez.podil < 1 && inv().mesicneNaCile() > 0) add({ color: 'teal', icon: 'c-piggy', title: 'Pošli peníze do rezervy', note: `hotová bude: ${rez.kdy}`, num: fmtCzk(inv().mesicneNaCile()), go: () => { inv().open('cile'); api.goto('investice'); } });
-    const drahy = m.dluhy.filter((d) => d.ted > 0 && d.sazba >= 6).sort((a, b) => b.sazba - a.sazba)[0];
-    if (drahy) add({ color: 'coral', icon: 'i-alert', title: `${drahy.nazev}: úrok ${cislo(drahy.sazba)} %`, note: 'splátka navíc ho ušetří jistě, výnos z investic jistý není', go: () => inv().upravDluh(drahy) });
+    if (!m.chybi && !mes.nasporeno && rez && rez.podil < 1 && inv().mesicneNaCile() > 0) add({ color: 'teal', icon: 'c-piggy', title: 'Pošli peníze do rezervy', note: `hotová bude: ${rez.kdy}`, num: fmtCzk(inv().mesicneNaCile()), go: () => { inv().open('cile'); api.goto('investice'); } });
     const dluzi = api.spolecne();
     if (dluzi > 0) add({ color: 'teal', icon: 'c-user', title: 'Vybrat za společné nákupy', note: 'dluží ti spolubydlící', num: fmtCzk(dluzi), go: () => api.goto('spolecne') });
     return out.slice(0, 6);
@@ -125,12 +123,12 @@ export function createPrehled(api) {
     const konec = body[body.length - 1];
     const naTis = (n) => fmtCzk(Math.round(n / 1000) * 1000);
     return panel({
-      title: 'Celkový majetek', cls: 'panel-main',
+      title: 'Celkový majetek', cls: 'panel-main', karta: 'ruzova',
       note: 'účty a investice minus dluhy',
       action: seg([['1', '1 rok'], ['10', '10 let'], ['d', v != null && duchod > v ? `Do ${duchod} let` : '25 let']], horizont, (k) => { horizont = k; api.renderAll(); }, 'Jak daleko dopředu'),
     },
     h('div', { class: 'big-row' },
-      h('div', null, h('span', { class: 'lab', text: 'Teď' }), h('strong', { class: 'big', text: fmtCzk(m.majetek) })),
+      h('div', null, h('span', { class: 'lab', text: 'Teď' }), h('strong', { class: 'big' }, tecky(fmtCzk(m.majetek)))),
       h('div', null, h('span', { class: 'lab', text: roky === 1 ? 'Za rok nejspíš' : `Za ${roky} let nejspíš` }), h('strong', { class: 'mid', text: naTis(konec.stred) }), h('span', { class: 'lab', text: 'v dnešních cenách' })),
       h('div', null, h('span', { class: 'lab', text: 'Při špatném vývoji' }), h('strong', { class: 'mid', text: naTis(konec.spatne) }), h('span', { class: 'lab', text: 'hůř dopadne 1 z 10 případů' }))),
     timeChart({
@@ -180,7 +178,47 @@ export function createPrehled(api) {
           btn('Přidat dluh', () => inv().upravDluh(null), { icon: 'i-plus' }))));
   }
 
+  /* ---------- velká věta, rychlý zápis a kolik jde utratit ---------- */
+  function renderUvod(mes) {
+    const k = mes.utratit;
+    const chybi = k.celkem < 0;
+    const pres = k.balicky.filter((b) => b.pres > 0).sort((a, b) => b.pres - a.pres)[0];
+    const docerpany = k.balicky.filter((b) => b.plan > 0 && !b.it.closed && b.zbyva > 0 && b.zbyva / b.plan <= 0.15).sort((a, b) => a.zbyva / a.plan - b.zbyva / b.plan)[0];
+    const dovetek = chybi ? `Chybí ${fmtCzk(-k.celkem)}.`
+      : pres ? `${pres.it.label} už jsou přes plán.`
+        : docerpany ? `${docerpany.it.label}: zbývá už jen ${fmtCzk(docerpany.zbyva)}.`
+          : k.balicky.length ? 'Balíčky drží.' : null;
+    const dalsi = mes.platby.find((p) => p.due && p.due >= todayIso());
+    const pole = h('input', { type: 'text', autocomplete: 'off', enterkeyhint: 'done', placeholder: 'Zapiš útratu, třeba káva 85', 'aria-label': 'Zapsat útratu: co a za kolik' });
+    const zapis = h('form', { class: 'rychly', onsubmit: (e) => {
+      e.preventDefault();
+      const text = pole.value;
+      pole.value = '';   // zápis překreslí stránku, prázdné pole se přenese
+      if (!api.zapisUtratu(text)) pole.value = text;
+    } },
+      pole, h('button', { type: 'submit', class: 'btn btn-primary', text: 'Zapsat' }));
+    const cip = (popis, castka, cls) => h('div', { class: 'cip' }, h('span', { text: popis }), h('b', { class: cls, text: castka }));
+    const utraceno = k.utraceno + Math.max(0, k.celkem);
+    return h('div', { class: 'uvod' },
+      veta(chybi ? 'Tenhle měsíc zatím nevychází.' : `Můžeš utratit ${fmtCzk(Math.floor(k.naDen))} denně.`, dovetek,
+        dalsi ? `Další platba: ${dalsi.label}, ${fmtCzk(dalsi.left)}, ${zaKolik(dalsi.due)}` : null, zapis),
+      h('section', { class: 'panel karta karta-modra uvod-karta', 'aria-label': 'Kolik můžeš utratit' },
+        vlna(utraceno > 0 ? Math.max(0, k.celkem) / utraceno : 0),
+        h('div', { class: 'panel-head' }, h('h3', { text: chybi ? 'Do konce období chybí' : 'Můžeš utratit' }),
+          h('span', { class: 'stitek', text: `${dniText(k.dny)} do ${fmtDate(mes.to).replace(/ \d{4}$/, '')}` })),
+        h('div', { class: 'uvod-cislo' },
+          h('strong', { class: 'velke' }, tecky(fmtCzk(Math.abs(k.celkem)))),
+          k.utraceno > 0 && prstenec(utraceno > 0 ? k.utraceno / utraceno : 1, pct(k.utraceno / utraceno, 0), 'utraceno')),
+        h('div', { class: 'cipy' },
+          cip('v balíčcích', fmtCzk(k.vBalickach)),
+          cip(k.mimo < 0 ? 'chybí mimo balíčky' : 'mimo balíčky', fmtCzk(Math.abs(k.mimo))),
+          cip('už utraceno', fmtCzk(k.utraceno))),
+        k.ceka > 0 && h('p', { class: 'panel-note', text: `Až přijde ${fmtCzk(k.ceka)} z focení, ${k.celkem + k.ceka < 0 ? 'bude chybět' : 'bude to'} ${fmtCzk(Math.abs(k.celkem + k.ceka))}.` })));
+  }
+
   function render(host) {
+    const rozepsane = host.querySelector('.rychly input');   // překreslení nesmí smazat, co se zrovna píše
+    const psalJsem = rozepsane && { v: rozepsane.value, fokus: document.activeElement === rozepsane };
     inv().fresh();
     const m = inv().souhrn();
     const mes = api.mesic();
@@ -189,14 +227,17 @@ export function createPrehled(api) {
     const mesicu = rez && m.plan.nutne ? rez.mam / m.plan.nutne : 0;
     const otevri = (k) => () => { inv().open(k); api.goto('investice'); };
     host.replaceChildren(
+      renderUvod(mes),
       h('div', { class: 'tiles' },
-        tile({ icon: 'c-wallet', color: mes.bal < 0 ? 'coral' : 'green', label: mes.bal < 0 ? 'Tento měsíc chybí' : 'Tento měsíc zbyde', value: fmtCzk(Math.abs(mes.bal)), note: mes.dny > 0 && mes.bal > 0 ? `${fmtCzk(mes.bal / mes.dny)} na den do ${fmtDate(mes.to)}` : mes.name, onclick: () => api.goto('mesic') }),
+        tile({ icon: 'c-wallet', color: 'green', label: 'Platby před tebou', value: fmtCzk(mes.platby.reduce((s, p) => s + p.left, 0)), note: mes.platby.length ? `${mes.platby.length} ${skloneni(mes.platby.length, 'platba', 'platby', 'plateb')}${mes.platby[0].due ? `, první ${zaKolik(mes.platby[0].due)}` : ''}` : 'všechno je zaplacené', onclick: () => api.goto('mesic') }),
         tile({ icon: 'c-piggy', color: 'teal', label: 'Rezerva', value: fmtCzk(rez?.mam || 0), note: m.chybi && !rez?.mam ? 'doplň zůstatek spořicího účtu' : `vydrží ${mesicuText(mesicu)} nutných výdajů`, onclick: otevri('cile') }),
         tile({ icon: 'c-chart', color: 'blue', label: 'Investice', value: fmtCzk(m.hodnota), note: m.hodnota && m.ziskZ ? `${m.zisk >= 0 ? 'zisk' : 'ztráta'} ${fmtCzk(Math.abs(m.zisk))} (${pct(m.zisk / m.ziskZ)})` : `posíláš ${fmtCzk(m.plan.invest)} měsíčně`, onclick: otevri('portfolio') }),
         tile({ icon: 'c-bank', color: 'amber', label: 'Daně z focení', value: fmtCzk(m.dane.dluh), note: m.dane.dluh <= 0 ? 'zatím nic nedlužíš' : m.dane.odlozeno >= m.dane.dluh ? 'všechno máš odložené' : `odlož ještě ${fmtCzk(m.dane.dluh - m.dane.odlozeno)}`, onclick: () => api.goto('podnikani') })),
       h('div', { class: 'home-grid' }, renderMajetek(m), renderUkoly(m)),
       panel({ title: 'Cíle', action: btn('Upravit pořadí', otevri('cile')) }, h('div', { class: 'goals' }, cile.map((x) => inv().kartaCile(x)))),
       renderSlozeni(m));
+    const pole = host.querySelector('.rychly input');
+    if (psalJsem && pole) { pole.value = psalJsem.v; if (psalJsem.fokus) pole.focus(); }
   }
 
   return { render, zapisZustatky, topbar: () => ({ title: 'Přehled', sub: new Date().toLocaleDateString('cs-CZ', { weekday: 'long', day: 'numeric', month: 'long' }) }) };

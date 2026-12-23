@@ -21,7 +21,7 @@ export function h(tag, props, ...kids) {
     if (v == null || v === false) continue;
     if (k === 'class') n.className = v;
     else if (k === 'text') n.textContent = v;
-    else if (k === 'color') n.style.setProperty('--c', `var(--${v})`);
+    else if (k === 'color') { n.style.setProperty('--c', `var(--${v})`); n.dataset.c = v; }
     else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
     else if (k === 'dataset') Object.assign(n.dataset, v);
     else if (typeof v !== 'string' && k in n) n[k] = v;
@@ -46,16 +46,104 @@ export function kratce(n) {
 
 export function icoBox(id) { return h('span', { class: 'ico-box' }, ico(id)); }
 
+/* Číslo z teček, jako na staré tabuli. Text, který není částka ani
+   procento, vrátí beze změny. Pro čtečky zůstává obyčejný popis. */
+const FONT = {
+  0: '01110 10001 10011 10101 11001 10001 01110', 1: '00100 01100 00100 00100 00100 00100 01110', 2: '01110 10001 00001 00110 01000 10000 11111',
+  3: '01110 10001 00001 00110 00001 10001 01110', 4: '00010 00110 01010 10010 11111 00010 00010', 5: '11111 10000 11110 00001 00001 10001 01110',
+  6: '00110 01000 10000 11110 10001 10001 01110', 7: '11111 00001 00010 00100 01000 01000 01000', 8: '01110 10001 10001 01110 10001 10001 01110',
+  9: '01110 10001 10001 01111 00001 00010 01100', '−': '000 000 000 111 000 000 000', '+': '00000 00100 00100 11111 00100 00100 00000', ',': '0 0 0 0 0 1 1',
+};
+export function teckyTvar(cislo) {
+  let x = 0.5, d = '';
+  for (const z of cislo.replace('-', '−')) {
+    const g = FONT[z];
+    if (!g) { x += 2; continue; }
+    const rady = g.split(' ');
+    rady.forEach((r, y) => [...r].forEach((b, k) => { if (b === '1') d += `M${x + k} ${y + 0.5}h.001`; }));
+    x += rady[0].length + 1;
+  }
+  return { d, sirka: x - 1 };
+}
+export function tecky(text) {
+  const m = /^([−+-]?[\d\s\u00a0\u202f]*\d(?:,\d+)?)[\s\u00a0\u202f]*(Kč|%)?$/.exec(String(text ?? ''));
+  if (!m) return h('span', { class: 'bez-tecek', text });
+  const { d, sirka } = teckyTvar(m[1]);
+  const svg = document.createElementNS(SVGNS, 'svg');
+  svg.setAttribute('viewBox', `0 0 ${sirka} 7`);
+  svg.setAttribute('aria-hidden', 'true');
+  svg.style.aspectRatio = `${sirka} / 7`;
+  const p = document.createElementNS(SVGNS, 'path');
+  p.setAttribute('d', d);
+  svg.append(p);
+  return h('span', { class: 'tecky' }, svg, m[2] && h('span', { 'aria-hidden': 'true', text: m[2] }), h('span', { class: 'sr-only', text }));
+}
+
+/* Velká věta nahoře: co je teď nejdůležitější, a tišší dovětek. */
+export function veta(hlavni, dovetek, pod, ...kids) {
+  return h('div', { class: 'veta' },
+    h('h2', null, hlavni, dovetek && [' ', h('em', { text: dovetek })]),
+    pod && h('p', { text: pod }), kids);
+}
+
+/* Hladina vody v kartě, podíl 0 až 1 je, jak vysoko sahá. */
+export function vlna(podil) {
+  const svg = document.createElementNS(SVGNS, 'svg');
+  svg.setAttribute('viewBox', '0 0 800 200'); svg.setAttribute('preserveAspectRatio', 'none');
+  const p = document.createElementNS(SVGNS, 'path');
+  p.setAttribute('d', 'M0 14C50 0 150 0 200 14S350 28 400 14 550 0 600 14 750 28 800 14V200H0Z');
+  svg.append(p);
+  const w = h('div', { class: 'vlna', 'aria-hidden': 'true' }, svg);
+  w.style.height = `${Math.round(8 + Math.max(0, Math.min(1, podil || 0)) * 72)}%`;
+  return w;
+}
+
+/* Prstenec s podílem uprostřed. */
+export function prstenec(podil, text, pod) {
+  const p = Math.max(0, Math.min(1, podil || 0));
+  const svg = document.createElementNS(SVGNS, 'svg');
+  svg.setAttribute('viewBox', '0 0 100 100'); svg.setAttribute('aria-hidden', 'true');
+  for (const cls of ['prstenec-draha', 'prstenec-plni']) {
+    const c = document.createElementNS(SVGNS, 'circle');
+    for (const [k, v] of Object.entries({ class: cls, cx: 50, cy: 50, r: 42, pathLength: 100 })) c.setAttribute(k, v);
+    if (cls === 'prstenec-plni') { c.setAttribute('stroke-dasharray', `${p * 100} 100`); if (!p) c.style.display = 'none'; }
+    svg.append(c);
+  }
+  return h('div', { class: 'prstenec' }, svg, h('div', null, h('b', { text }), pod && h('span', { text: pod })));
+}
+
+/* Sloupce po měsících: [{ nazev, a, b, onclick }], a je světlý, b plný sloupec. */
+export function sloupce(data, { fmt, a, b, label }) {
+  const max = Math.max(1, ...data.flatMap((d) => [d.a, d.b]));
+  const sloupec = (v, cls) => { const i = h('i', { class: cls }); i.style.height = `${Math.max(v > 0 ? 3 : 0, v / max * 100)}%`; return i; };
+  return h('div', { class: 'sloupce', role: 'group', 'aria-label': label }, data.map((d) => {
+    const popis = `${d.nazev}: ${a} ${fmt(d.a)}, ${b} ${fmt(d.b)}`;
+    return h(d.onclick ? 'button' : 'div', { class: 'sloupec', type: d.onclick ? 'button' : null, title: popis, 'aria-label': d.onclick ? popis : null, role: d.onclick ? null : 'img', onclick: d.onclick },
+      h('span', { class: 'sloupec-graf', 'aria-hidden': 'true' }, sloupec(d.a, 'je-a'), sloupec(d.b, 'je-b')), h('span', { class: 'sloupec-nazev', text: d.kratky || d.nazev }));
+  }));
+}
+
+/* Posuvník s částkou nad ním. onzmena dostane číslo při každém tahu. */
+export function posuvnik({ label, min = 0, max, step, value, fmt, onzmena }) {
+  const ven = h('b', { text: fmt(value) });
+  const rng = h('input', { type: 'range', min: String(min), max: String(max), step: String(step), 'aria-label': label });
+  const vypln = () => rng.style.setProperty('--p', `${max > min ? (rng.value - min) / (max - min) * 100 : 0}%`);
+  rng.value = value; rng.setAttribute('aria-valuetext', fmt(value)); vypln();
+  rng.addEventListener('input', () => { const v = Number(rng.value); ven.textContent = fmt(v); rng.setAttribute('aria-valuetext', fmt(v)); vypln(); onzmena(v); });
+  return h('div', { class: 'slider' }, h('div', { class: 'slider-top' }, h('span', { text: label }), ven), rng);
+}
+
 /* Dlaždice s jedním číslem. onclick z ní udělá tlačítko. */
 export function tile({ icon, color, label, value, note, onclick }) {
   return h(onclick ? 'button' : 'div', { class: 'tile', color, type: onclick ? 'button' : null, onclick },
     h('span', { class: 'tile-head' }, icoBox(icon), h('span', { text: label })),
-    h('strong', { class: 'tile-num', text: value }),
+    h('strong', { class: 'tile-num' }, tecky(value)),
     h('span', { class: 'tile-note', text: note || '' }));
 }
 
-export function panel({ title, note, color, cls = '', action }, ...kids) {
-  return h('section', { class: `panel ${cls}`.trim(), color },
+/* karta: modra, ruzova, fialova, zelena, oranzova udělá z panelu sytou kartu s bílým písmem. */
+export function panel({ title, note, color, cls = '', karta, action }, ...kids) {
+  return h('section', { class: `panel ${karta ? `karta karta-${karta} ` : ''}${cls}`.trim(), color },
     title && h('div', { class: 'panel-head' },
       h('div', null, h('h3', { text: title }), note && h('p', { class: 'panel-note', text: note })), action),
     kids);

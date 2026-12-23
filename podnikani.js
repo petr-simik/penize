@@ -9,9 +9,10 @@
    Řádky v měsíci mají pevná id odvozená od záznamu (bi-, br-, bm-, b-),
    takže je dvě zařízení nezaloží dvakrát.
    ============================================================ */
-import * as dane from './dane.js?v=mxzvqftc';
-import { createDocs, zip, isImage } from './doklady.js?v=mxzvqftc';
-import * as fa from './faktury.js?v=mxzvqftc';
+import * as dane from './dane.js?v=my06l9h1';
+import { veta, vlna, tecky, sloupce, posuvnik } from './ui.js?v=my06l9h1';
+import { createDocs, zip, isImage } from './doklady.js?v=my06l9h1';
+import * as fa from './faktury.js?v=my06l9h1';
 
 export const KAT_PRIJMY = [
   ['foceni', 'Focení', 'c-camera'],
@@ -439,7 +440,7 @@ export function createBusiness(api) {
         const srcDone = x.kind === 'income' ? !!x.src.reserve : !!x.src.done;
         if (!it) {
           it = { id: x.id, link: x.kind === 'income' ? 'biz-reserve' : 'biz-move', label: x.label, account: acc, plan: x.amount, actual: null };
-          if (srcDone) { it.paid = true; it.paidAt = x.kind === 'income' ? x.src.reserve.date : x.src.doneAt || today; }
+          if (srcDone) { it.paid = true; it.actual = x.amount; it.paidAt = x.kind === 'income' ? x.src.reserve.date : x.src.doneAt || today; }
           bl.items.push(it);
           changed = true;
           continue;
@@ -458,6 +459,9 @@ export function createBusiness(api) {
         if (it.plan !== amount || it.label !== x.label || it.account !== acc) {
           it.plan = amount; it.label = x.label; it.account = acc; changed = true;
         }
+        // Odložené daně patří i do skutečnosti, jinak by měsíc vypadal líp, než je.
+        const skutecne = it.paid ? amount : null;
+        if ((it.actual ?? null) !== skutecne) { it.actual = skutecne; changed = true; }
       }
     }
     return changed;
@@ -590,12 +594,16 @@ export function createBusiness(api) {
     const s = S();
     const out = [];
     if (!s.start) out.push(renderSetup());
+    const odloz = Y.kOdlozeni + Math.max(0, Y.zbytek);
+    if (Y.inc.length) out.push(veta(`${Y.y === thisYear() ? 'Letos' : `V roce ${Y.y}`} focení přineslo ${fmtCzk(Y.prijmy)}.`, odloz >= 1 ? `Na daně odlož ještě ${fmtCzk(odloz)}.` : 'Na daně máš odloženo.'));
     out.push(renderHero(Y));
     out.push(renderFigures(Y));
     const att = renderAttention(Y);
     if (att) out.push(att);
     const inv = renderInvoices(Y);
     if (inv) out.push(inv);
+    const grafy = renderGrafy(Y);
+    if (grafy) out.push(grafy);
     out.push(section('Hranice pro rok ' + Y.y, 'Od kdy co platíš a kolik ti ještě zbývá.', renderLimits(Y, true)));
     const terms = renderTerms();
     if (terms) out.push(terms);
@@ -604,6 +612,45 @@ export function createBusiness(api) {
       if (done < CHECKLIST.length) out.push(renderChecklist(false));
     }
     return out;
+  }
+
+  const thisYear = () => Number(todayIso().slice(0, 4));
+
+  /* ---------- focení po měsících, kolik zbude a odkud peníze přišly ---------- */
+  let zkusCena = null;
+  function renderGrafy(Y) {
+    if (!Y.inc.length && !Y.exp.length) return null;
+    const karta = (barva, title, note, ...kids) => h('section', { class: `panel ${barva ? `karta karta-${barva}` : ''}` },
+      h('div', { class: 'panel-head' }, h('div', {}, h('h3', { text: title }), note ? h('p', { class: 'panel-note', text: note }) : null)), ...kids);
+    const vMesici = (list, m, f) => sum(list.filter((e) => Number(e.date.slice(5, 7)) === m), f);
+    const mesice = karta('ruzova', 'Focení po měsících', 'Světlý sloupec jsou příjmy, bílý výdaje',
+      sloupce([...Array(12).keys()].map((k) => ({ nazev: MESICE[k], kratky: String(k + 1), a: vMesici(Y.inc, k + 1, (e) => e.amount), b: vMesici(Y.exp, k + 1, deductible) })),
+        { fmt: fmtCzk, a: 'příjmy', b: 'výdaje', label: `Příjmy a výdaje v roce ${Y.y}` }));
+
+    let zbude = null;
+    if (Y.y === thisYear()) {
+      zkusCena = zkusCena ?? Math.min(30000, Math.max(1000, prumerFoceni().zakazka || 4000));
+      const c = Y.calc;
+      const vysledek = h('div', { class: 'zbude' });
+      const kresli = () => {
+        // Rozdíl dvou celoročních výpočtů, takže počítá i s přeskočenou hranicí.
+        const po = dane.spocitej({ rok: Y.y, mesice: Y.mesice, rezim: S().rezim, pausal: S().pausal, jine: c.jine, prijmy: Y.prijmy + zkusCena, vydaje: Y.vydaje });
+        const navic = po.celkem - c.celkem;
+        vysledek.replaceChildren(
+          h('strong', { class: 'big' }, tecky(`${zkusCena - navic < 0 ? '−' : ''}${fmtCzk(Math.abs(zkusCena - navic)).replace('−', '')}`)),
+          h('p', { class: 'panel-note', text: `Daně a pojištění z téhle zakázky: ${fmtCzk(navic)}.${po.priznani && !c.priznani ? ' Přeskočíš s ní hranici pro přiznání, proto tolik.' : po.socPovinne && !c.socPovinne ? ' Přeskočíš s ní hranici pro sociální pojištění, proto tolik.' : ''}` }));
+      };
+      kresli();
+      zbude = karta('zelena', 'Kolik mi zbude z focení', 'Kdyby teď přišla ještě jedna zakázka',
+        vysledek, posuvnik({ label: 'Cena', min: 500, max: 30000, step: 500, value: zkusCena, fmt: fmtCzk, onzmena: (v) => { zkusCena = v; kresli(); } }));
+    }
+
+    const kat = KAT_PRIJMY.map(([k, nazev]) => ({ nazev, kc: sum(Y.inc.filter((e) => catOf(KAT_PRIJMY, e.cat)[0] === k), (e) => e.amount) })).filter((x) => x.kc > 0).sort((a, z) => z.kc - a.kc);
+    const odkud = kat.length > 1 ? karta('', 'Odkud peníze přišly', null, h('ul', { class: 'odkud' }, kat.map((x) => {
+      const i = h('i'); i.style.width = `${x.kc / kat[0].kc * 100}%`;
+      return h('li', {}, h('span', { text: x.nazev }), h('b', { text: fmtCzk(x.kc) }), h('span', { class: 'bar', 'aria-hidden': 'true' }, i));
+    }))) : null;
+    return h('div', { class: 'biz-grafy' }, mesice, zbude, odkud);
   }
 
   function section(title, note, ...content) {
@@ -664,7 +711,7 @@ export function createBusiness(api) {
 
     const left = h('div', { class: 'biz-hero-main' },
       h('p', { class: 'biz-hero-label', text: 'Odlož na daně' }),
-      h('strong', { class: 'biz-hero-amount', text: fmtCzk(Math.max(0, odlozit)) }),
+      h('strong', { class: 'biz-hero-amount' }, tecky(fmtCzk(Math.max(0, odlozit)))),
       h('p', { class: 'biz-hero-sub', text: odlozit > 0
         ? (pending.length ? `z ${pending.length} ${skloneni(pending.length, 'platby', 'plateb', 'plateb')}${Y.zbytek > 0 ? ' a dorovnání' : ''}` : 'dorovnání rezervy')
         : Y.inc.length ? 'Rezerva sedí. Máš odloženo, co zatím vychází.' : 'Až zapíšeš první příjem, spočítám, kolik z něj dát stranou.' }),
@@ -705,7 +752,7 @@ export function createBusiness(api) {
       }
     }
 
-    const card = h('section', { class: 'biz-hero', 'aria-label': 'Rezerva na daně' }, left, right);
+    const card = h('section', { class: 'biz-hero karta karta-oranzova', 'aria-label': 'Rezerva na daně' }, vlna(c.celkem > 0 ? Y.odlozeno / c.celkem : 0), left, right);
     const wrap = [card];
     if (pending.length) {
       const list = h('ul', { class: 'biz-pending' });
@@ -2212,7 +2259,7 @@ ${missing.length ? `<p class="warn">Tyhle doklady se nepodařilo přibalit (nejs
 
   return {
     rok, dluhNaDanich, kOdlozeni, ukolu, prumerFoceni, upcoming: () => { ensure(); fresh(); return upcoming(); },
-    ensure, reconcile, render, renderRail, topbar, afterSync, presifruj: docs.presifruj, closeDialogs,
+    ensure, reconcile, guessPrijem, render, renderRail, topbar, afterSync, presifruj: docs.presifruj, closeDialogs,
     expenseForItem, openExpenseForItem, openIncomeTab, quickCapture,
     isBizBlock: (bl) => (D().business ? isBizBlock(bl) : false),
     active: () => !!D().business?.settings?.start,

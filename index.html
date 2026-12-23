@@ -15,8 +15,8 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Peníze">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="theme-color" content="#0b0c0e">
-<link rel="stylesheet" href="styles.css?v=mxzvqftc">
+<meta name="theme-color" content="#121a35">
+<link rel="stylesheet" href="styles.css?v=my06l9h1">
 </head>
 <body>
 
@@ -194,6 +194,8 @@
       <!-- ===== POHLED: MĚSÍC ===== -->
       <div id="viewMesic" hidden>
 
+        <div id="vetaMesic"></div>
+
         <section class="transfers" aria-labelledby="transfersTitle">
           <div class="section-head">
             <h3 id="transfersTitle">Kam poslat peníze</h3>
@@ -214,6 +216,9 @@
           </div>
         </section>
 
+        <!-- průběh měsíce, balíčky a přesun mezi nimi -->
+        <div class="karty-mesice" id="kartyMesice"></div>
+
         <section class="pay" aria-labelledby="payTitle">
           <div class="section-head">
             <h3 id="payTitle">Platby</h3>
@@ -224,6 +229,8 @@
             <div class="pay-todo" id="payTodo"></div>
           </div>
         </section>
+
+        <div id="pohybyHost"></div>
 
         <section class="categories" aria-labelledby="recapTitle">
           <div class="section-head">
@@ -246,10 +253,10 @@
 
       <!-- ===== POHLED: SPOLEČNÉ NÁKUPY ===== -->
       <div id="viewSpolecne" hidden>
+        <div id="vetaSpolecne"></div>
         <section aria-labelledby="sharedTitle">
           <div class="section-head">
             <h3 id="sharedTitle">Kdo komu dluží</h3>
-            <p class="section-note" id="sharedNote"></p>
           </div>
           <div class="people" id="sharedPeople"></div>
         </section>
@@ -286,6 +293,7 @@
 
       <!-- ===== POHLED: VŠECHNA OBDOBÍ ===== -->
       <div id="viewPrehled" hidden>
+        <div class="view" id="vetaObdobi"></div>
         <section aria-labelledby="overviewTitle">
           <div class="section-head">
             <h3 id="overviewTitle">Všechna období</h3>
@@ -517,6 +525,6 @@
 
 <div class="toaster" id="toaster" role="status" aria-live="polite"></div>
 
-<script src="app.js?v=mxzvqftc" type="module"></script>
+<script src="app.js?v=my06l9h1" type="module"></script>
 </body>
 </html>

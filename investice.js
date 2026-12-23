@@ -3,11 +3,11 @@
    Data: data.invest. Výpočty jsou ve vypocty.js, tady je okno.
    Klíč k Trading 212 tu nikdy není, ten zná jen server v počítači.
    ============================================================ */
-import * as vyp from './vypocty.js?v=mxzvqftc';
-import { hlavniCinnost, potrebnyObrat, parametry } from './dane.js?v=mxzvqftc';
-import { h, ico, icoBox, pct, cislo, kratce, tile, panel, bar, seg, btn, openForm, timeChart, krivka, legend } from './ui.js?v=mxzvqftc';
-import { createTrh } from './trh.js?v=mxzvqftc';
-import { ctiPrehled, hodnotaUctu, komuPatri } from './conseq.js?v=mxzvqftc';
+import * as vyp from './vypocty.js?v=my06l9h1';
+import { hlavniCinnost, potrebnyObrat, parametry } from './dane.js?v=my06l9h1';
+import { h, ico, icoBox, pct, cislo, kratce, tile, panel, bar, seg, btn, openForm, timeChart, krivka, legend, tecky, veta, posuvnik } from './ui.js?v=my06l9h1';
+import { createTrh } from './trh.js?v=my06l9h1';
+import { ctiPrehled, hodnotaUctu, komuPatri } from './conseq.js?v=my06l9h1';
 
 const DRUHY = {
   etf: 'ETF', akcie: 'Akcie', fond: 'Podílový fond', krypto: 'Krypto',
@@ -384,6 +384,7 @@ export function createInvest(api) {
   async function start() {
     if (!naPocitaci()) return;
     try { t212Stav = await dotaz('/api/t212'); } catch { return; }
+    if (t212Stav.pripojeno) api.renderAll();   // ukáže tlačítko u pohybů z banky
     const i = I();
     const stare = !i.nacteno || (!i.denni.at && i.tituly.some((t) => t.symbol)) || Date.now() - Date.parse(i.nacteno) > 36e5;
     if (stare && (t212Stav.pripojeno || i.tituly.some((t) => t.symbol || t.fondy))) obnov({ potichu: true });
@@ -658,7 +659,7 @@ export function createInvest(api) {
   // Kolik je na účtu opravdu volných peněz: bez toho, co patří státu.
   const volneNaUctu = (u) => Math.max(0, (u.zustatek || 0) - (souhrn().dane.ucet && u.id === 'u-' + souhrn().dane.ucet ? souhrn().dane.odlozeno : 0));
 
-  function cile() {
+  function cile(naCile = mesicneNaCile()) {
     const m = souhrn();
     const zbyva = new Map(I().ucty.map((u) => [u.id, volneNaUctu(u)]));
     const penize = new Map();
@@ -673,7 +674,7 @@ export function createInvest(api) {
       }
       penize.set(c.id, { cil, mam });
     }
-    const plan = vyp.planCilu([...penize].filter(([, p]) => p.cil).map(([id, p]) => ({ id, ...p, pevne: I().cile.find((c) => c.id === id).pevne || 0 })), mesicneNaCile());
+    const plan = vyp.planCilu([...penize].filter(([, p]) => p.cil).map(([id, p]) => ({ id, ...p, pevne: I().cile.find((c) => c.id === id).pevne || 0 })), naCile);
     return I().cile.map((c) => {
       if (penize.has(c.id)) {
         const { cil, mam } = penize.get(c.id);
@@ -759,6 +760,7 @@ export function createInvest(api) {
           !naPocitaci() && h('p', { class: 'hint', text: 'Trading 212 se připojuje v počítači, sem se hodnoty přenesou samy.' }))));
     } else {
       const ztrata = m.zisk < 0;
+      out.push(veta(`V investicích máš ${fmtCzk(m.hodnota)}.`, m.ziskZ > 0 ? `O ${fmtCzk(Math.abs(m.zisk))} ${ztrata ? 'míň' : 'víc'}, než jsi vložil.` : null));
       const znam0 = m.naklad > 0;   // bez vložené částky by zisk nedával smysl
       const znamZisk = m.ziskZ > 0;
       const cenyZe = m.drzim.map((s) => (s.t.zdroj === 't212' ? i.t212?.at : s.t.cenaAt)).filter(Boolean).sort().pop() || i.nacteno;
@@ -810,7 +812,7 @@ export function createInvest(api) {
     const prodano = sum(m.vsechny.filter((s) => s.t.rezim === 'kusy'), (s) => sum(s.prodeje, (p) => p.prijem - p.naklad));
     const zProdanych = v ? sum([...v.tituly].filter(([id]) => !moje.some((s) => s.t.id === id)), ([, x]) => x.zisk) : prodano;
     const hlavni = v ? { zisk: v.zisk, podil: v.zaklad ? v.zisk / v.zaklad : null } : { zisk, podil: naklad ? zisk / naklad : null };
-    const cislo1 = (popis, n, pod, cls) => h('div', null, h('span', { class: 'lab', text: popis }), h('strong', { class: `${cls} ${n.cls || ''}`.trim(), text: n.text }), pod && h('span', { class: 'lab', text: pod }));
+    const cislo1 = (popis, n, pod, cls) => h('div', null, h('span', { class: 'lab', text: popis }), h('strong', { class: `${cls} ${n.cls || ''}`.trim() }, cls === 'big' ? tecky(n.text) : n.text), pod && h('span', { class: 'lab', text: pod }));
     const vynechano = [...new Set([...(v?.chybi || []), ...(den?.chybi || [])])].map((id) => m.vsechny.find((s) => s.t.id === id).t.nazev);
     const graf = v && v.dny.length > 1 ? [
       timeChart({
@@ -1067,8 +1069,8 @@ export function createInvest(api) {
     const po = z.roky <= 6 ? 1 : z.roky <= 12 ? 2 : 5;
     const osa = [];
     for (let r = 0; r <= z.roky; r += po) osa.push([r * 12, String(rok0 + r)]);
-    const cisloVelke = (popis, hodnota, pod, cls) => h('div', null, h('span', { class: 'lab', text: popis }), h('strong', { class: cls, text: hodnota }), h('span', { class: 'lab', text: pod }));
-    return [h('div', { class: 'panel' },
+    const cisloVelke = (popis, hodnota, pod, cls) => h('div', null, h('span', { class: 'lab', text: popis }), h('strong', { class: cls }, cls === 'big' ? tecky(hodnota) : hodnota), h('span', { class: 'lab', text: pod }));
+    return [h('div', { class: 'panel karta karta-modra' },
       h('div', { class: 'big-row' },
         cisloVelke(`Za ${rokText(z.roky)} nejspíš`, naTisice(k.stred), z.realne ? 'v dnešních cenách' : 'bez odečtení inflace', 'big'),
         cisloVelke('Při špatném vývoji', naTisice(k.spatne), 'hůř dopadne 1 z 10 případů', 'mid'),
@@ -1129,8 +1131,31 @@ export function createInvest(api) {
       panel({ title: 'Co je teď na řadě', color: 'teal', note: `Na cíle jde ${fmtCzk(mesicneNaCile())} měsíčně. Peníze tečou do prvního, a až je hotový, přelijí se do dalšího. Pořadí změníš šipkami.`, action: btn('Změnit částku', upravCastku) },
         h('div', { class: 'goals-list' }, list.map((x, k) => h('div', { class: 'goal-row' },
           h('div', { class: 'goal-move' }, sipka(x, -1, k === 0), sipka(x, 1, k === list.length - 1)), kartaCile(x))))),
+      panelNavic(list),
       foto && panelFoceni(m, foto),
     ];
+  }
+
+  /* O kolik dřív budou cíle hotové, když se bude spořit o něco víc. */
+  let navic = 500;
+  function panelNavic(list) {
+    // Poslední cíl v řadě: na něm je rozdíl vidět nejvíc.
+    const k = list.findLastIndex((x) => ['castka', 'rezerva'].includes(x.c.typ) && x.mesicu > 0);
+    if (k < 0) return null;
+    const x = list[k];
+    const vysledek = h('div', { class: 'zbude' });
+    const uloz = btn('', () => zmen((i) => { i.settings.naCile = mesicneNaCile() + navic; }, 'Uloženo. V Měsíci si uprav i částku, kterou posíláš.'), { kind: 'primary' });
+    const kresli = () => {
+      const y = cile(mesicneNaCile() + navic)[k];
+      const driv = Number.isFinite(x.mesicu) ? x.mesicu - y.mesicu : null;
+      vysledek.replaceChildren(
+        h('strong', { class: 'mid', text: !Number.isFinite(y.mesicu) ? 'Ani tak to nevychází' : driv == null ? `Hotovo ${y.kdy}` : driv > 0 ? `O ${mesicText(driv)} dřív` : 'Vyjde to nastejno' }),
+        h('p', { class: 'panel-note', text: `${x.c.nazev}: teď ${x.kdy}, pak ${y.kdy}` }));
+      uloz.textContent = `Počítat s ${fmtCzk(mesicneNaCile() + navic)} měsíčně`;
+    };
+    kresli();
+    return panel({ title: 'Spořit o trochu víc', karta: 'zelena', note: 'Zkus, co udělá pár stovek navíc' },
+      vysledek, posuvnik({ label: 'Navíc měsíčně', min: 100, max: 5000, step: 100, value: navic, fmt: fmtCzk, onzmena: (v) => { navic = v; kresli(); } }), uloz);
   }
 
   function panelFoceni(m, x) {
