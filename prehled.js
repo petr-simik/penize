@@ -3,8 +3,8 @@
    co teď udělat a kam to celé míří. Nic si nepočítá sama,
    skládá to, co ví Měsíc, Podnikání a Investice.
    ============================================================ */
-import * as vyp from './vypocty.js?v=my06l9h1';
-import { h, ico, icoBox, pct, cislo, tile, tecky, veta, vlna, prstenec, panel, seg, btn, openForm, timeChart, legend } from './ui.js?v=my06l9h1';
+import * as vyp from './vypocty.js?v=my06xvbm';
+import { h, ico, icoBox, pct, cislo, tile, tecky, veta, vlna, prstenec, panel, seg, btn, openForm, timeChart, legend } from './ui.js?v=my06xvbm';
 
 export function createPrehled(api) {
   const { fmtCzk, fmtDate, parseNum, todayIso, skloneni, toast, snapshot, undo } = api;

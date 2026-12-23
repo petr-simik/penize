@@ -54,28 +54,29 @@ const FONT = {
   6: '00110 01000 10000 11110 10001 10001 01110', 7: '11111 00001 00010 00100 01000 01000 01000', 8: '01110 10001 10001 01110 10001 10001 01110',
   9: '01110 10001 10001 01111 00001 00010 01100', '−': '000 000 000 111 000 000 000', '+': '00000 00100 00100 11111 00100 00100 00000', ',': '0 0 0 0 0 1 1',
 };
-export function teckyTvar(cislo) {
-  let x = 0.5, d = '';
-  for (const z of cislo.replace('-', '−')) {
-    const g = FONT[z];
-    if (!g) { x += 2; continue; }
-    const rady = g.split(' ');
-    rady.forEach((r, y) => [...r].forEach((b, k) => { if (b === '1') d += `M${x + k} ${y + 0.5}h.001`; }));
-    x += rady[0].length + 1;
-  }
-  return { d, sirka: x - 1 };
+/* Tečky jednoho znaku. posun ho shodí o tolik řádků níž, používá to protáčení v animace.js. */
+export function tvarZnaku(znak, posun = 0) {
+  let d = '';
+  FONT[znak].split(' ').forEach((r, y) => [...r].forEach((b, k) => { if (b === '1') d += `M${k} ${y + posun + 0.5}h.001`; }));
+  return d;
 }
 export function tecky(text) {
   const m = /^([−+-]?[\d\s\u00a0\u202f]*\d(?:,\d+)?)[\s\u00a0\u202f]*(Kč|%)?$/.exec(String(text ?? ''));
   if (!m) return h('span', { class: 'bez-tecek', text });
-  const { d, sirka } = teckyTvar(m[1]);
   const svg = document.createElementNS(SVGNS, 'svg');
-  svg.setAttribute('viewBox', `0 0 ${sirka} 7`);
   svg.setAttribute('aria-hidden', 'true');
-  svg.style.aspectRatio = `${sirka} / 7`;
-  const p = document.createElementNS(SVGNS, 'path');
-  p.setAttribute('d', d);
-  svg.append(p);
+  let x = 0.5;
+  for (const z of m[1].replace('-', '−')) {
+    if (!FONT[z]) { x += 2; continue; }
+    // Každý znak má svůj sloupec, aby se dal protočit zvlášť.
+    const g = document.createElementNS(SVGNS, 'g'), p = document.createElementNS(SVGNS, 'path');
+    g.setAttribute('transform', `translate(${x} 0)`);
+    p.setAttribute('d', tvarZnaku(z)); p.dataset.z = z;
+    g.append(p); svg.append(g);
+    x += FONT[z].indexOf(' ') + 1;
+  }
+  svg.setAttribute('viewBox', `0 0 ${x - 1} 7`);
+  svg.style.aspectRatio = `${x - 1} / 7`;
   return h('span', { class: 'tecky' }, svg, m[2] && h('span', { 'aria-hidden': 'true', text: m[2] }), h('span', { class: 'sr-only', text }));
 }
 

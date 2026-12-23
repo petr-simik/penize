@@ -1,13 +1,13 @@
 /* ============================================================
    Pohyb v aplikaci
    Sleduje, co se na stránce překreslilo, a podle toho ji oživí:
-   nová stránka naskočí po kartách, čísla se rozsvítí, prstence
+   nová stránka naskočí po kartách, čísla se protočí, prstence
    a sloupce dorostou a graf se nakreslí. Když se jen změní číslo
-   (zápis útraty), dojede ze staré hodnoty na novou.
+   (zápis útraty), otočí se jen číslice, které jsou jiné.
    Do vykreslování nezasahuje, bez něj aplikace funguje stejně.
    Kdo má v systému vypnuté animace, neuvidí žádné.
    ============================================================ */
-import { teckyTvar } from './ui.js?v=my06l9h1';
+import { tvarZnaku } from './ui.js?v=my06xvbm';
 
 const klid = matchMedia('(prefers-reduced-motion: reduce)');
 const LEHCE = 'cubic-bezier(0.16, 1, 0.3, 1)';
@@ -29,28 +29,46 @@ function dorust(el, za, od) {
   else if (el.matches('.sloupec-graf i')) {
     const poradi = [...el.closest('.sloupce').children].indexOf(el.closest('.sloupec'));
     hraj(el, { clipPath: ['inset(100% 0 0 0 round 6px)', 'inset(0 0 0 0 round 6px)'] }, { ...t, trva: 700, za: za + poradi * 35 });
-  } else if (el.matches('.tecky svg')) hraj(el, { clipPath: ['inset(-1px 100% -1px 0)', 'inset(-1px 0 -1px 0)'], strokeWidth: [0.1, 0.86] }, t);
+  } else if (el.matches('.tecky svg')) protocVse(el, za, od);
   else if (el.matches('.line, .band')) hraj(el, { clipPath: ['inset(-12px 100% -12px -12px)', 'inset(-12px -12px -12px -12px)'] }, { ...t, trva: 1100 });
   else if (el.matches('circle')) hraj(el, { opacity: [0, 1] }, { ...t, trva: 300, za: za + 700 });
   else hraj(el, { clipPath: ['inset(0 100% 0 0 round 99px)', 'inset(0 0 0 0 round 99px)'] }, t);
 }
 
-/* Číslo z teček dojede ze staré hodnoty na novou. */
-const naCislo = (t) => { const m = /^([−-]?)([\d\s]+)(?=Kč|$)/.exec(t.trim()); return m ? (m[1] ? -1 : 1) * Number(m[2].replace(/\s/g, '')) : null; };
-function dojed(svg, z, na) {
-  const cesta = svg.firstElementChild;
-  const cil = cesta.getAttribute('d'), sirka = svg.viewBox.baseVal.width;
-  const start = performance.now(), trva = 650;
-  const krok = (ted) => {
-    const p = Math.min(1, Math.max(0, (ted - start) / trva));
-    if (p === 1 || !svg.isConnected) { cesta.setAttribute('d', cil); cesta.removeAttribute('transform'); return; }
-    const v = Math.round(z + (na - z) * (1 - (1 - p) ** 3));
-    const tvar = teckyTvar(`${v < 0 ? '−' : ''}${Math.abs(v).toLocaleString('cs-CZ')}`);
-    cesta.setAttribute('d', tvar.d);
-    cesta.setAttribute('transform', `translate(${sirka - tvar.sirka} 0)`);
-    requestAnimationFrame(krok);
-  };
-  requestAnimationFrame(krok);
+/* Protočení čísel jako na výherním automatu, jen klidnější: každá číslice
+   má svůj sloupec, ten projede pár číslic a měkce se zastaví. Zastavují se
+   zleva doprava. kroky jsou číslice, které sloupec projede, první je výchozí. */
+const RADEK = 9;   // číslice je vysoká 7 teček, zbytek je mezera mezi nimi
+function protoc(cesta, kroky, { dolu = true, ...cas }) {
+  const n = kroky.length - 1;
+  if (n < 1) return;
+  const smer = dolu ? 1 : -1;
+  const cil = tvarZnaku(cesta.dataset.z);
+  const a = hraj(cesta, { transform: [`translateY(${-smer * n * RADEK}px)`, 'translateY(0px)'] }, { ease: 'cubic-bezier(0.2, 0.75, 0.2, 1)', ...cas });
+  if (!a) return;
+  cesta.setAttribute('d', kroky.map((z, k) => (z == null ? '' : tvarZnaku(z, smer * (n - k) * RADEK))).join(''));
+  a.onfinish = a.oncancel = () => cesta.setAttribute('d', cil);
+}
+const cislice = (svg) => [...svg.querySelectorAll('path')].filter((p) => /\d/.test(p.dataset.z));
+function protocVse(svg, za, od) {
+  cislice(svg).forEach((p, k) => {
+    const n = 4 + Math.min(k, 5), z = Number(p.dataset.z);
+    protoc(p, Array.from({ length: n + 1 }, (_, i) => (z + i + 10 * n - n) % 10), { trva: 620 + k * 110, za, od });
+  });
+}
+/* Po změně se otočí jen číslice, které jsou jiné. Nahoru, když číslo roste, dolů, když klesá. */
+function protocZmenu(svg, z, na) {
+  const cisla = (t) => (/^[^\dKč%]?[\d\s,]+/.exec(t)?.[0] || '').replace(/\D/g, '');
+  const a = cisla(z), b = cisla(na), hodnota = (t, c) => (/^[−-]/.test(t) ? -1 : 1) * Number(c);
+  const roste = hodnota(na, b) > hodnota(z, a);
+  cislice(svg).forEach((p, k, vse) => {
+    const stara = a[a.length - vse.length + k], nova = Number(p.dataset.z);
+    if (stara === p.dataset.z) return;
+    const kroky = [stara == null ? null : Number(stara)];
+    if (stara != null) for (let c = Number(stara); c !== nova;) kroky.push(c = (c + (roste ? 1 : 9)) % 10);
+    else kroky.push(nova);
+    protoc(p, kroky, { dolu: !roste, trva: 520 + k * 80 });
+  });
 }
 
 export function ozivStranku(obsah, { nadpis }) {
@@ -125,7 +143,7 @@ export function ozivStranku(obsah, { nadpis }) {
       if (prvky.length !== puvodni[druh].length) return;
       prvky.forEach((x, k) => { if (puvodni[druh][k] !== minule[druh][k]) co(x, puvodni[druh][k], minule[druh][k]); });
     };
-    zmena('.tecky', 'tecky', (x, z, na) => { const a = naCislo(z), b = naCislo(na), svg = x.querySelector('svg'); if (a != null && b != null) dojed(svg, a, b); });
+    zmena('.tecky', 'tecky', (x, z, na) => { const svg = x.querySelector('svg'); if (svg) protocZmenu(svg, z, na); });
     zmena('.prstenec-plni', 'prstence', (x, z, na) => hraj(x, { strokeDasharray: [z, na] }, { trva: 700 }));
     zmena('.bar i, .slab-share i, .meter-fill', 'pruhy', (x, z, na) => z && na && hraj(x, { width: [z, na] }, { trva: 700 }));
     zmena('.vlna', 'vlny', (x, z, na) => hraj(x, { height: [z, na] }, { trva: 900 }));
