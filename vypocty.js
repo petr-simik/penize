@@ -274,6 +274,37 @@ export function dluhNyni({ zbyva, at, splatka = 0, sazba = 0 }, dnes) {
 }
 
 /* ------------------------------------------------------------
+   Věci na půjčku (auto, byt, vybavení)
+   Půjčky patří k věci: do majetku se počítá její hodnota bez toho,
+   co na ni zbývá splatit. Neznámá hodnota = nepočítá se nic z toho.
+   ------------------------------------------------------------ */
+export function hodnotaVeci({ cena, cenaAt, pokles = 0 }, den) {
+  if (cena == null) return null;
+  const roky = cenaAt ? dnuMezi(cenaAt, den) / 365.25 : 0;
+  return Math.round(cena * (1 - Math.min(99, pokles || 0) / 100) ** roky);
+}
+/* Kolik se dlužilo k datu, i před posledním zápisem. sazba je podíl, ne procenta. */
+export function dluhKeDni(d, den) {
+  if (d.zbyva == null) return 0;
+  if (!d.at || den >= d.at) return dluhNyni(d, den);
+  let x = d.zbyva;
+  for (let k = Math.round(dnuMezi(den, d.at) / 30.44); k > 0; k--) x = (x + (d.splatka || 0)) / (1 + (d.sazba || 0) / 12);
+  return Math.round(x);
+}
+/* Majetek ze staršího denního zápisu, počítaný stejně jako dnešní.
+   V zápisu jsou všechny dluhy dohromady, půjčky na věci se z nich vyjmou. */
+export function majetekDne(z, veci) {
+  if (!veci.length) return z.majetek;
+  let dluhy = z.dluhy || 0, moje = 0;
+  for (const v of veci) {
+    const d = v.pujcky.reduce((s, p) => s + dluhKeDni(p, z.id), 0), hodnota = hodnotaVeci(v, z.id);
+    dluhy -= Math.min(dluhy, d);
+    if (hodnota != null) moje += hodnota - d;
+  }
+  return z.invest + z.hotovost - dluhy + moje;
+}
+
+/* ------------------------------------------------------------
    Cíle podle pořadí
    Měsíční částka teče nejdřív do prvního cíle; až je hotový, přelije
    se do dalšího. Vrátí měsíc dokončení každého cíle.

@@ -3,8 +3,8 @@
    co teď udělat a kam to celé míří. Nic si nepočítá sama,
    skládá to, co ví Měsíc, Podnikání a Investice.
    ============================================================ */
-import * as vyp from './vypocty.js?v=my06xvbm';
-import { h, ico, icoBox, pct, cislo, tile, tecky, veta, vlna, prstenec, panel, seg, btn, openForm, timeChart, legend } from './ui.js?v=my06xvbm';
+import * as vyp from './vypocty.js?v=my0l5a8f';
+import { h, ico, icoBox, pct, cislo, tile, tecky, veta, vlna, prstenec, panel, seg, btn, openForm, timeChart, legend } from './ui.js?v=my0l5a8f';
 
 export function createPrehled(api) {
   const { fmtCzk, fmtDate, parseNum, todayIso, skloneni, toast, snapshot, undo } = api;
@@ -37,6 +37,7 @@ export function createPrehled(api) {
         ...ucty.map((u) => ({ key: 'u:' + u.id, label: u.nazev, type: 'kc' })),
         ...fondy.map((x) => ({ key: 't:' + x.t.id, label: `${x.t.nazev}, hodnota teď`, type: 'kc' })),
         ...dluhy.map((d) => ({ key: 'd:' + d.id, label: `${d.nazev}, zbývá splatit`, type: 'kc', hint: d.zbyva == null ? 'Najdeš ve smlouvě nebo v bance' : null })),
+        ...s.veci.filter((x) => x.cenaTed == null).map((x) => ({ key: 'v:' + x.id, label: `${x.nazev}, za kolik by se dnes prodalo`, type: 'kc', hint: 'Stačí odhad podle inzerátů' })),
       ],
       values,
       onSave: (v) => {
@@ -45,6 +46,7 @@ export function createPrehled(api) {
         for (const u of i.ucty) if (v['u:' + u.id] != null) Object.assign(u, { zustatek: v['u:' + u.id], at: dnes });
         for (const x of fondy) if (v['t:' + x.t.id] != null) Object.assign(i.tituly.find((t) => t.id === x.t.id), { hodnota: v['t:' + x.t.id], hodnotaAt: dnes, ...(x.naklad == null ? {} : { vlozeno: Math.round(x.naklad) }) });
         for (const d of i.dluhy) if (v['d:' + d.id] != null) Object.assign(d, { zbyva: v['d:' + d.id], at: dnes });
+        for (const x of s.veci) if (v['v:' + x.id] != null) inv().ulozVec(x.id, { cena: v['v:' + x.id], cenaAt: dnes });
         inv().fresh();
         inv().zapisDen();
         api.save();
@@ -107,7 +109,7 @@ export function createPrehled(api) {
     const roky = horizont === '1' ? 1 : horizont === '10' ? 10 : v != null && duchod > v ? duchod - v : 25;
     const body = inv().vyhled(roky);
     const dnes = todayIso();
-    const minulost = api.data.invest.historie
+    const minulost = inv().minulost()
       .filter((z) => z.id < dnes && vyp.dnuMezi(z.id, dnes) <= roky * 365)
       .map((z) => ({ x: -vyp.dnuMezi(z.id, dnes) / 30.44, v: z.majetek }));
     const x = [...minulost.map((z) => z.x), ...body.map((b) => b.m)];
@@ -121,16 +123,21 @@ export function createPrehled(api) {
       .filter((c) => ['castka', 'rezerva'].includes(c.c.typ) && c.mesicu > 0 && c.mesicu <= roky * 12)
       .map((c) => ({ x: c.mesicu, text: c.c.nazev }));
     const konec = body[body.length - 1];
+    const znameVeci = m.veci.filter((x) => x.moje != null);
     const naTis = (n) => fmtCzk(Math.round(n / 1000) * 1000);
     return panel({
       title: 'Celkový majetek', cls: 'panel-main', karta: 'ruzova',
-      note: 'účty a investice minus dluhy',
+      note: znameVeci.length ? `účty, investice a ${znameVeci.map((x) => x.nazev.toLowerCase()).join(', ')} po odečtení dluhů`
+        : m.veci.length ? `účty a investice, zatím bez položky ${m.veci.map((x) => x.nazev.toLowerCase()).join(', ')}` : 'účty a investice minus dluhy',
       action: seg([['1', '1 rok'], ['10', '10 let'], ['d', v != null && duchod > v ? `Do ${duchod} let` : '25 let']], horizont, (k) => { horizont = k; api.renderAll(); }, 'Jak daleko dopředu'),
     },
     h('div', { class: 'big-row' },
       h('div', null, h('span', { class: 'lab', text: 'Teď' }), h('strong', { class: 'big' }, tecky(fmtCzk(m.majetek)))),
       h('div', null, h('span', { class: 'lab', text: roky === 1 ? 'Za rok nejspíš' : `Za ${roky} let nejspíš` }), h('strong', { class: 'mid', text: naTis(konec.stred) }), h('span', { class: 'lab', text: 'v dnešních cenách' })),
       h('div', null, h('span', { class: 'lab', text: 'Při špatném vývoji' }), h('strong', { class: 'mid', text: naTis(konec.spatne) }), h('span', { class: 'lab', text: 'hůř dopadne 1 z 10 případů' }))),
+    znameVeci.length > 0 && h('div', { class: 'cipy' },
+      h('div', { class: 'cip' }, h('span', { text: 'v penězích a investicích' }), h('b', { text: fmtCzk(m.penize) })),
+      znameVeci.map((x) => h('div', { class: 'cip' }, h('span', { text: `${x.nazev}${x.dluzim > 0 ? ' po odečtení půjčky' : ''}` }), h('b', { text: fmtCzk(x.moje) })))),
     timeChart({
       x, osaX: osa, znacky, dnes: 0, height: 300, fmt: naTis,
       label: `Celkový majetek: teď ${fmtCzk(m.majetek)}, za ${roky} let nejspíš ${naTis(konec.stred)}`,
@@ -152,12 +159,36 @@ export function createPrehled(api) {
   }
 
   /* ---------- z čeho se to skládá ---------- */
+  const jakSplacim = (d) => (d.ted == null ? `splácíš ${fmtCzk(d.splatka)} měsíčně`
+    : d.ted <= 0 ? 'splaceno'
+      : !d.konec || !Number.isFinite(d.konec.mesicu) ? 'splátka nestačí ani na úroky'
+        : `${fmtCzk(d.splatka)} měsíčně, hotovo ${inv().kdyMesic(d.konec.mesicu)}`);
+
+  /* Věc a půjčky na ni pohromadě: kolik z ní už je moje a kolik ještě dlužím. */
+  function kartaVeci(x) {
+    const zna = x.moje != null;
+    const chybiCena = x.cenaTed == null;
+    return h('div', { class: 'vec', color: 'blue' },
+      h('button', { type: 'button', class: 'vec-hlava', onclick: () => inv().upravVec(x) },
+        icoBox(x.auto ? 'c-car' : 'c-receipt'),
+        h('span', { class: 'row-main' }, h('b', { text: x.nazev }), h('span', { text: chybiCena ? 'zapiš, za kolik by se dnes prodalo' : `dnešní hodnota ${fmtCzk(x.cenaTed)}` })),
+        h('span', { class: 'row-num' }, h('b', { class: zna ? '' : 'todo-text', text: zna ? fmtCzk(x.moje) : 'doplň' }), zna && h('span', { text: x.moje < 0 ? 'dlužíš víc, než má cenu' : 'je tvoje' }))),
+      zna && x.dluzim > 0 && h('span', { class: 'bar', role: 'img', 'aria-label': `Tvoje část ${pct(Math.max(0, x.moje) / (x.cenaTed || 1), 0)}` }, h('i', { style: `width:${x.cenaTed > 0 ? Math.max(0, x.moje / x.cenaTed) * 100 : 0}%` })),
+      x.pujcky.map((d) => h('button', { type: 'button', class: 'vec-pujcka', onclick: () => inv().upravDluh(d) },
+        h('span', { class: 'row-main' }, h('b', { text: d.nazev }), h('span', { text: jakSplacim(d) })),
+        h('span', { class: 'row-num' }, h('b', { class: d.ted == null ? 'todo-text' : '', text: d.ted == null ? 'doplň' : fmtCzk(d.ted) }), d.ted > 0 && h('span', { text: 'zbývá' })))),
+      !zna && h('p', { class: 'fine', text: chybiCena ? 'Dokud hodnotu nezapíšeš, do majetku se nepočítá ani ona, ani půjčky.' : 'Doplň, kolik zbývá splatit. Do té doby se to do majetku nepočítá.' }));
+  }
+
   function renderSlozeni(m) {
     const radek = (color, icon, nazev, popis, castka, go, chybi) => h('button', { type: 'button', class: 'row', color, onclick: go },
       icoBox(icon), h('span', { class: 'row-main' }, h('b', { text: nazev }), h('span', { text: popis })),
       h('span', { class: 'row-num' }, h('b', { class: chybi ? 'todo-text' : '', text: chybi ? 'doplň' : castka })));
     const IK = { bezny: 'c-wallet', sporici: 'c-piggy', hotovost: 'c-receipt' };
     return panel({ title: 'Z čeho se to skládá', action: btn('Zapsat zůstatky', zapisZustatky) },
+      m.veci.length > 0 && h('div', { class: 'rows veci' },
+        h('p', { class: 'rows-title' }, h('span', { text: 'Co vlastníš po odečtení půjček' }), h('b', { text: m.veci.some((x) => x.moje != null) ? fmtCzk(m.veci.reduce((s, x) => s + (x.moje || 0), 0)) : 'zatím se nepočítá' })),
+        m.veci.map(kartaVeci)),
       h('div', { class: 'cols-2' },
         h('div', { class: 'rows' },
           h('p', { class: 'rows-title' }, h('span', { text: 'Máš' }), h('b', { text: fmtCzk(m.hodnota + m.hotovost) })),
@@ -168,11 +199,8 @@ export function createPrehled(api) {
           radek('blue', 'c-chart', 'Investice', m.drzim.length ? `${m.drzim.length} ${skloneni(m.drzim.length, 'položka', 'položky', 'položek')}` : 'zatím prázdné', fmtCzk(m.hodnota), () => { inv().open('portfolio'); api.goto('investice'); }),
           btn('Přidat účet', () => inv().upravUcet(null), { icon: 'i-plus' })),
         h('div', { class: 'rows' },
-          h('p', { class: 'rows-title' }, h('span', { text: 'Dlužíš' }), h('b', { text: fmtCzk(m.dluh) })),
-          m.dluhy.filter((d) => d.ted == null || d.ted > 0).map((d) => radek('coral', 'c-car', d.nazev,
-            d.ted == null ? `splácíš ${fmtCzk(d.splatka)} měsíčně`
-              : !d.konec || !Number.isFinite(d.konec.mesicu) ? 'splátka nestačí ani na úroky'
-                : `${fmtCzk(d.splatka)} měsíčně, hotovo ${inv().kdyMesic(d.konec.mesicu)}`,
+          h('p', { class: 'rows-title' }, h('span', { text: m.veci.some((x) => x.pujcky.length) ? 'Ostatní dluhy' : 'Dlužíš' }), h('b', { text: fmtCzk(m.ostatniDluh) })),
+          m.dluhy.filter((d) => !d.vec && (d.ted == null || d.ted > 0)).map((d) => radek('coral', 'c-car', d.nazev, jakSplacim(d),
             fmtCzk(d.ted || 0), () => inv().upravDluh(d), d.ted == null)),
           m.dane.dluh > 0 && radek('amber', 'c-bank', 'Daně a pojištění z focení', m.dane.odlozeno >= m.dane.dluh ? 'máš odloženo celé' : `odloženo ${fmtCzk(m.dane.odlozeno)}`, fmtCzk(m.dane.dluh), () => api.goto('podnikani')),
           btn('Přidat dluh', () => inv().upravDluh(null), { icon: 'i-plus' }))));

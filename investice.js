@@ -3,11 +3,11 @@
    Data: data.invest. Výpočty jsou ve vypocty.js, tady je okno.
    Klíč k Trading 212 tu nikdy není, ten zná jen server v počítači.
    ============================================================ */
-import * as vyp from './vypocty.js?v=my06xvbm';
-import { hlavniCinnost, potrebnyObrat, parametry } from './dane.js?v=my06xvbm';
-import { h, ico, icoBox, pct, cislo, kratce, tile, panel, bar, seg, btn, openForm, timeChart, krivka, legend, tecky, veta, posuvnik } from './ui.js?v=my06xvbm';
-import { createTrh } from './trh.js?v=my06xvbm';
-import { ctiPrehled, hodnotaUctu, komuPatri } from './conseq.js?v=my06xvbm';
+import * as vyp from './vypocty.js?v=my0l5a8f';
+import { hlavniCinnost, potrebnyObrat, parametry } from './dane.js?v=my0l5a8f';
+import { h, ico, icoBox, pct, cislo, kratce, tile, panel, bar, seg, btn, openForm, timeChart, krivka, legend, tecky, veta, posuvnik } from './ui.js?v=my0l5a8f';
+import { createTrh } from './trh.js?v=my0l5a8f';
+import { ctiPrehled, hodnotaUctu, komuPatri } from './conseq.js?v=my0l5a8f';
 
 const DRUHY = {
   etf: 'ETF', akcie: 'Akcie', fond: 'Podílový fond', krypto: 'Krypto',
@@ -67,7 +67,7 @@ export function createInvest(api) {
     if (!d.invest || typeof d.invest !== 'object') d.invest = {};
     const i = d.invest;
     i.settings = { ...VYCHOZI, ...(i.settings || {}) };
-    for (const k of ['tituly', 'pohyby', 'ucty', 'dluhy', 'cile', 'historie', 'sledovane', 'pravidla', 'vytahy']) if (!Array.isArray(i[k])) i[k] = [];
+    for (const k of ['tituly', 'pohyby', 'ucty', 'dluhy', 'veci', 'cile', 'historie', 'sledovane', 'pravidla', 'vytahy']) if (!Array.isArray(i[k])) i[k] = [];
     for (const k of ['kurzy', 'hist', 'denni']) if (!i[k] || typeof i[k] !== 'object') i[k] = {};
     return i;
   }
@@ -156,6 +156,23 @@ export function createInvest(api) {
     return { t, bezCeny, kusy, hodnota, naklad, zisk, odhad, dividendy, otevrene, prodeje, toky };
   }
 
+  /* Co vlastním na půjčku. Jedna věc může mít půjček víc, třeba auto od banky
+     a od rodiny. Půjčku na auto poznám z názvu, dokud u ní člověk nevybere sám. */
+  const AUTO = { id: 'v-auto', nazev: 'Auto', cena: null, cenaAt: null, pokles: 12 };
+  const jeAuto = (nazev) => /(^|[^\p{L}])(aut(o|a|u|em)|automobil\p{L}*|vůz|vozu|vozidl\p{L}*)(?!\p{L})/iu.test(nazev || '');
+  const naCo = (d) => (typeof d.vec === 'string' ? d.vec : jeAuto(d.nazev) ? AUTO.id : '');
+  function seznamVeci() {
+    const i = I();
+    return i.veci.some((v) => v.id === AUTO.id) || !i.dluhy.some((d) => naCo(d) === AUTO.id) ? i.veci : [AUTO, ...i.veci];
+  }
+  /* Zápis do věci, která zatím vznikla jen z názvu půjčky, ji založí doopravdy. */
+  function ulozVec(id, zmeny) {
+    const i = I();
+    let v = i.veci.find((x) => x.id === id);
+    if (!v) i.veci.push(v = { ...AUTO, id });
+    Object.assign(v, zmeny);
+  }
+
   let memo = null;
   function fresh() { memo = null; }
   function souhrn() {
@@ -177,19 +194,33 @@ export function createInvest(api) {
     const dluhy = i.dluhy.map((d) => {
       const sazba = (d.sazba || 0) / 100;
       const ted = d.zbyva == null ? null : vyp.dluhNyni({ ...d, sazba }, dnes);
-      return { ...d, ted, konec: ted == null ? null : vyp.splaceni({ dluh: ted, sazba, splatka: d.splatka }) };
+      return { ...d, vec: naCo(d), ted, konec: ted == null ? null : vyp.splaceni({ dluh: ted, sazba, splatka: d.splatka }) };
     });
     // Daně z focení jsou taky dluh, i když ještě nepřišel jejich termín.
     const dane = api.dane();
     const dluh = sum(dluhy, (d) => d.ted) + dane.dluh;
+    const veci = seznamVeci().map((v) => {
+      const pujcky = dluhy.filter((d) => d.vec === v.id);
+      const cenaTed = vyp.hodnotaVeci(v, dnes), dluzim = sum(pujcky, (d) => d.ted);
+      return { ...v, auto: v.id === AUTO.id || jeAuto(v.nazev), pujcky, cenaTed, dluzim, moje: cenaTed == null || pujcky.some((d) => d.ted == null) ? null : cenaTed - dluzim };
+    });
+    for (const d of dluhy) if (!veci.some((v) => v.id === d.vec)) d.vec = '';
+    const ostatniDluh = sum(dluhy.filter((d) => !d.vec), (d) => d.ted) + dane.dluh;
+    const penize = hodnota + hotovost - ostatniDluh;
     memo = {
-      vsechny, drzim, hodnota, naklad, zisk: sum(znamy, (s) => s.zisk), ziskZ: sum(znamy.filter((s) => s.zisk != null), (s) => s.naklad), bezVkladu, rocne, ucty, hotovost, dluhy, dluh, dane,
-      majetek: hodnota + hotovost - dluh,
+      vsechny, drzim, hodnota, naklad, zisk: sum(znamy, (s) => s.zisk), ziskZ: sum(znamy.filter((s) => s.zisk != null), (s) => s.naklad), bezVkladu, rocne, ucty, hotovost, dluhy, dluh, dane, veci, ostatniDluh, penize,
+      majetek: penize + sum(veci, (v) => v.moje),
       neco: hodnota > 0 || ucty.some((u) => u.zustatek != null),
       chybi: ucty.filter((u) => u.zustatek == null).length + dluhy.filter((d) => d.zbyva == null).length + vsechny.filter((s) => s.hodnota == null).length,
       plan: api.plan(),
     };
     return memo;
+  }
+
+  /* Dosavadní vývoj majetku. Zápis hodnoty auta ho přepočítá i zpátky, ať v grafu není schod. */
+  function minulost() {
+    const veci = souhrn().veci.map((v) => ({ ...v, pujcky: v.pujcky.map((d) => ({ ...d, sazba: (d.sazba || 0) / 100 })) }));
+    return I().historie.map((z) => ({ id: z.id, majetek: vyp.majetekDne(z, veci) }));
   }
 
   /* Jednou denně si zapsat, jak na tom jsem. Z toho je minulost v grafu. */
@@ -434,7 +465,27 @@ export function createInvest(api) {
       onDelete: u && (() => zmen((i) => { i.ucty = i.ucty.filter((x) => x.id !== u.id); }, 'Účet je pryč')),
     });
   }
+  const CENA = [
+    { key: 'cena', label: 'Za kolik by se dnes prodalo', type: 'kc', half: true, hint: 'Stačí odhad podle inzerátů' },
+    { key: 'pokles', label: 'Ztrácí na ceně ročně', type: 'procento', half: true, hint: 'Ojeté auto zhruba 10 až 15 %, byt 0 %' },
+  ];
+  const cistCenu = (v) => ({ cena: v.cena ?? null, cenaAt: v.cena == null ? null : todayIso(), pokles: Math.max(0, Math.min(99, v.pokles || 0)) });
+
+  function upravVec(v) {
+    form({
+      title: v.nazev, color: 'blue',
+      note: 'Do majetku se počítá hodnota bez toho, co na ni zbývá splatit. Dokud ji nevyplníš, nepočítá se nic z toho. Cenu pak sám postupně snižuju.',
+      fields: [{ key: 'nazev', label: 'Název', required: true }, ...CENA],
+      values: { nazev: v.nazev, cena: v.cenaTed, pokles: v.pokles },
+      onSave: (x) => zmen(() => ulozVec(v.id, { nazev: x.nazev, ...cistCenu(x) }), 'Uloženo'),
+      onDelete: () => zmen((i) => {
+        i.veci = i.veci.filter((x) => x.id !== v.id);
+        for (const d of i.dluhy) if (naCo(d) === v.id) d.vec = '';
+      }, v.pujcky.length ? `${v.nazev}: odebráno, půjčky jsou zase obyčejný dluh` : 'Odebráno'),
+    });
+  }
   function upravDluh(d) {
+    const nova = (v) => v.vec === '+';
     form({
       title: d ? d.nazev : 'Nový dluh', color: 'coral',
       note: 'Zbytek dluhu dál snižuju sám podle měsíční splátky. Přesné číslo najdeš ve smlouvě nebo v bance.',
@@ -443,10 +494,14 @@ export function createInvest(api) {
         { key: 'zbyva', label: 'Kolik ještě dlužíš', type: 'kc', required: true, half: true }, KE_DNI,
         { key: 'splatka', label: 'Měsíční splátka', type: 'kc', half: true },
         { key: 'sazba', label: 'Úrok ročně', type: 'procento', half: true, hint: 'Bez úroku nech 0' },
+        { key: 'vec', label: 'Co za ni vlastníš', type: 'volba', options: [['', 'Nic, je to obyčejný dluh'], ...seznamVeci().map((v) => [v.id, v.nazev]), ['+', 'Něco jiného, přidat']] },
+        { key: 'novaVec', label: 'Co to je', required: true, when: nova, placeholder: 'třeba auto nebo byt' },
+        ...CENA.map((f) => ({ ...f, when: nova })),
       ],
-      values: d ? { ...d, zbyva: d.ted ?? d.zbyva, at: todayIso() } : { at: todayIso(), sazba: 0 },
+      values: d ? { ...d, zbyva: d.ted ?? d.zbyva, at: todayIso(), vec: d.vec || '', pokles: AUTO.pokles } : { at: todayIso(), sazba: 0, vec: '', pokles: AUTO.pokles },
       onSave: (v) => zmen((i) => {
-        const cist = { nazev: v.nazev, zbyva: v.zbyva, at: v.at || todayIso(), splatka: v.splatka || 0, sazba: v.sazba || 0 };
+        const cist = { nazev: v.nazev, zbyva: v.zbyva, at: v.at || todayIso(), splatka: v.splatka || 0, sazba: v.sazba || 0, vec: v.vec || '' };
+        if (nova(v)) i.veci.push({ id: cist.vec = uid(), nazev: v.novaVec, ...cistCenu(v) });
         if (d) Object.assign(i.dluhy.find((x) => x.id === d.id), cist); else i.dluhy.push({ id: uid(), ...cist });
       }, 'Uloženo'),
       onDelete: d && (() => zmen((i) => { i.dluhy = i.dluhy.filter((x) => x.id !== d.id); }, 'Dluh je pryč')),
@@ -706,17 +761,19 @@ export function createInvest(api) {
 
   /* ------------------------------------------------------------
      Výhled celého majetku (pro Přehled): investice rostou, hotovost
-     přibývá, dluhy ubývají. V dnešních cenách.
+     přibývá, dluhy ubývají, věci stárnou. V dnešních cenách.
      ------------------------------------------------------------ */
   function vyhled(roky) {
     const m = souhrn();
     const s = S();
     const p = vyp.predpoved({ start: m.hodnota, mesicne: mesicneInvest(), roky, vynos: s.vynos / 100, poplatek: s.poplatek / 100, inflace: s.inflace / 100, kolisani: s.kolisani / 100, realne: true });
-    const dluhZa = (mes) => sum(m.dluhy.filter((d) => d.ted > 0), (d) => {
+    // Hodnota věci se od dluhu odečte. Věc bez známé hodnoty se nepočítá, ani půjčky na ni.
+    const veci = m.veci.filter((v) => v.moje != null);
+    const dluhZa = (mes) => sum(m.dluhy.filter((d) => d.ted > 0 && (!d.vec || veci.some((v) => v.id === d.vec))), (d) => {
       let x = d.ted;
       for (let k = 0; k < mes && x > 0; k++) x = Math.max(0, x * (1 + (d.sazba || 0) / 1200) - (d.splatka || 0));
       return x;
-    }) + (mes ? 0 : m.dane.dluh);
+    }) - sum(veci, (v) => v.cenaTed * (1 - (v.pokles || 0) / 100) ** (mes / 12)) + (mes ? 0 : m.dane.dluh);
     const infl = (mes) => (1 + s.inflace / 100) ** (-mes / 12);
     // Úspory na účtu inflace ujídá, ledaže ji spořicí účet zhruba dorovná.
     const zaklad = (mes) => m.hotovost - (mes ? m.dane.dluh : 0) + mes * mesicneNaCile() - dluhZa(mes) * infl(mes);
@@ -1248,7 +1305,7 @@ export function createInvest(api) {
   }
 
   return {
-    ensure, zaloz, fresh, souhrn, zapisDen, start, render, topbar, cile, kartaCile, vyhled, jinePrijmy, vek, daneRoku,
+    ensure, zaloz, fresh, souhrn, zapisDen, start, render, topbar, cile, kartaCile, vyhled, minulost, ulozVec, upravVec, jinePrijmy, vek, daneRoku,
     upravUcet, upravDluh, upravTitul, upravCil, pripojT212, kdyMesic, mesicneInvest, mesicneNaCile, volneNaUctu, UCTY,
     settings: S, open: (t) => { tab = t; }, otevriTitul: (id) => { tab = 'portfolio'; otevreny = id; },
     jeT212: () => !!t212Stav?.pripojeno,
