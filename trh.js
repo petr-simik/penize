@@ -11,8 +11,8 @@
    Výtah je schválně v poli bez id: při synchronizaci se bere vcelku, takže se
    nemůže smíchat cena z jednoho stažení s datem z druhého.
    ============================================================ */
-import * as t from './trh-vypocty.js?v=my1uy10h';
-import { h, ico, icoBox, pct, cislo, panel, tile, bar, btn, timeChart, krivka } from './ui.js?v=my1uy10h';
+import * as t from './trh-vypocty.js?v=my1v55gi';
+import { h, ico, icoBox, pct, cislo, panel, tile, bar, btn, timeChart, krivka } from './ui.js?v=my1v55gi';
 
 const SEZNAMY = [
   ['undervalued_large_caps', 'Velké firmy, které Yahoo řadí mezi levnější'],

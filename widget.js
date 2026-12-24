@@ -6,7 +6,7 @@
    vedle rozpočtu v soukromém repozitáři a má vlastní náhodný klíč: kdo by
    ho získal, přečte souhrn, ne celý rozpočet ani doklady.
    ============================================================ */
-import { doB64, zB64 } from './sifra.js?v=my1uy10h';
+import { doB64, zB64 } from './sifra.js?v=my1v55gi';
 
 export const WIDGET_SOUBOR = 'widget.sifra.json';
 export const UCEL_WIDGET = 'widget';

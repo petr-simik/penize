@@ -1,15 +1,15 @@
 /* ============================================================
    Přehled příjmů a výdajů - logika aplikace
    ============================================================ */
-import { createBusiness } from './podnikani.js?v=my1uy10h';
-import { createInvest } from './investice.js?v=my1uy10h';
-import { createPrehled } from './prehled.js?v=my1uy10h';
-import { createPohyby } from './pohyby.js?v=my1uy10h';
-import { kUtraceni, balicky, prubeh, ctiUtratu, najdiBalicek, klicPopisu, presun } from './mesic.js?v=my1uy10h';
-import { ozivStranku, odejdi } from './animace.js?v=my1uy10h';
-import { h, icoBox, tecky, veta, prstenec, sloupce, posuvnik, panel, bar as ukazatel, btn as tlacitko, openForm, timeChart } from './ui.js?v=my1uy10h';
-import { WIDGET_SOUBOR, UCEL_WIDGET, novyKlicWidgetu, klicWidgetu, kodWidgetu, obsahWidgetu } from './widget.js?v=my1uy10h';
-import { klicZHesla, zasifruj, rozsifruj, jeObalka, ulozKlic, nactiKlic, zapomenKlic, SifraError, MIN_HESLO } from './sifra.js?v=my1uy10h';
+import { createBusiness } from './podnikani.js?v=my1v55gi';
+import { createInvest } from './investice.js?v=my1v55gi';
+import { createPrehled } from './prehled.js?v=my1v55gi';
+import { createPohyby } from './pohyby.js?v=my1v55gi';
+import { kUtraceni, balicky, prubeh, ctiUtratu, najdiBalicek, klicPopisu, presun } from './mesic.js?v=my1v55gi';
+import { ozivStranku, odejdi } from './animace.js?v=my1v55gi';
+import { h, icoBox, tecky, veta, prstenec, sloupce, posuvnik, panel, bar as ukazatel, btn as tlacitko, openForm, timeChart } from './ui.js?v=my1v55gi';
+import { WIDGET_SOUBOR, UCEL_WIDGET, novyKlicWidgetu, klicWidgetu, kodWidgetu, obsahWidgetu } from './widget.js?v=my1v55gi';
+import { klicZHesla, zasifruj, rozsifruj, jeObalka, ulozKlic, nactiKlic, zapomenKlic, SifraError, MIN_HESLO } from './sifra.js?v=my1v55gi';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -4505,11 +4505,12 @@ $('#syncNowBtn').addEventListener('click', () => syncNow());
 $('#syncOffBtn').addEventListener('click', () => disconnectSync());
 
 /* Klíč widgetu jde s daty, aby souhrn uměl poslat počítač i telefon. */
+const widgetHlaska = (t) => { $('#widgetHlaska').textContent = t; };   // toast by zakrylo otevřené Nastavení
 async function kopirujKlicWidgetu() {
   try {
     await navigator.clipboard.writeText(kodWidgetu(syncConfig().repo, data.settings.widget.klic));
-    toast('Klíč je zkopírovaný. Vlož ho do Scriptable.');
-  } catch { toast('Zkopírovat se nepovedlo, zkus to ještě jednou.'); }
+    widgetHlaska('Klíč je zkopírovaný. Vlož ho do Scriptable.');
+  } catch { widgetHlaska('Zkopírovat se nepovedlo. Ťukni na Zkopírovat klíč.'); }
 }
 $('#widgetNovyBtn').addEventListener('click', () => {
   data.settings.widget = { klic: novyKlicWidgetu(), od: todayIso() };
@@ -4520,18 +4521,19 @@ $('#widgetNovyBtn').addEventListener('click', () => {
   kopirujKlicWidgetu();
 });
 $('#widgetKopieBtn').addEventListener('click', kopirujKlicWidgetu);
+$('#settingsDialog').addEventListener('close', () => widgetHlaska(''));
 $('#widgetOffBtn').addEventListener('click', () => confirmDelete('Zrušit klíč widgetu a smazat jeho souhrn z GitHubu? Widget v telefonu přestane ukazovat částky.', async () => {
   const cfg = syncConfig();
   try {
     const tam = cfg && await gh(cfg, 'GET', null, undefined, WIDGET_SOUBOR);
     if (tam) await gh(cfg, 'DELETE', { message: 'Widget zrušen', sha: tam.sha }, undefined, WIDGET_SOUBOR);
-  } catch (err) { toast(`Zrušit se nepovedlo: ${err.message}`); return; }
+  } catch (err) { widgetHlaska(`Zrušit se nepovedlo: ${err.message}`); return; }
   delete data.settings.widget;
   undoSnapshot = null;
   widgetPoslano = widgetChyba = '';
   save({ now: true });
   renderWidget();
-  toast('Widget je zrušený.');
+  widgetHlaska('Widget je zrušený.');
 }, 'Zrušit'));
 
 // Kdy synchronizovat: po startu, po návratu do aplikace, po připojení
