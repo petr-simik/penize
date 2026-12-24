@@ -16,7 +16,7 @@
 <meta name="apple-mobile-web-app-title" content="Peníze">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="theme-color" content="#121a35">
-<link rel="stylesheet" href="styles.css?v=my0l5a8f">
+<link rel="stylesheet" href="styles.css?v=my1uy10h">
 </head>
 <body>
 
@@ -430,6 +430,15 @@
           <button class="btn btn-quiet" type="button" id="syncNowBtn">Synchronizovat teď</button>
           <button class="btn btn-quiet" type="button" id="syncOffBtn">Odpojit</button>
         </div>
+        <div class="widget-box" id="widgetBox" hidden>
+          <h4>Widget na ploše iPhonu</h4>
+          <p class="hint" id="widgetStav" role="status"></p>
+          <div class="settings-actions">
+            <button class="btn btn-quiet" type="button" id="widgetNovyBtn">Vytvořit klíč</button>
+            <button class="btn btn-quiet" type="button" id="widgetKopieBtn" hidden>Zkopírovat klíč</button>
+            <button class="btn btn-quiet" type="button" id="widgetOffBtn" hidden>Zrušit widget</button>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -525,6 +534,6 @@
 
 <div class="toaster" id="toaster" role="status" aria-live="polite"></div>
 
-<script src="app.js?v=my0l5a8f" type="module"></script>
+<script src="app.js?v=my1uy10h" type="module"></script>
 </body>
 </html>

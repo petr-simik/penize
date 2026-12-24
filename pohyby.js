@@ -3,8 +3,8 @@
    Čtení a třídění dělá vypisy.js, tady je jen okno.
    Dokud člověk nepotvrdí, do rozpočtu se nic nezapíše.
    ============================================================ */
-import { h, ico, panel, btn } from './ui.js?v=my0l5a8f';
-import * as vy from './vypisy.js?v=my0l5a8f';
+import { h, ico, panel, btn } from './ui.js?v=my1uy10h';
+import * as vy from './vypisy.js?v=my1uy10h';
 
 const BANKY = { air: 'Air Bank', t212: 'Trading 212' };
 

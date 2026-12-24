@@ -1,14 +1,15 @@
 /* ============================================================
    Přehled příjmů a výdajů - logika aplikace
    ============================================================ */
-import { createBusiness } from './podnikani.js?v=my0l5a8f';
-import { createInvest } from './investice.js?v=my0l5a8f';
-import { createPrehled } from './prehled.js?v=my0l5a8f';
-import { createPohyby } from './pohyby.js?v=my0l5a8f';
-import { kUtraceni, balicky, prubeh, ctiUtratu, najdiBalicek, klicPopisu, presun } from './mesic.js?v=my0l5a8f';
-import { ozivStranku, odejdi } from './animace.js?v=my0l5a8f';
-import { h, icoBox, tecky, veta, prstenec, sloupce, posuvnik, panel, bar as ukazatel, btn as tlacitko, openForm, timeChart } from './ui.js?v=my0l5a8f';
-import { klicZHesla, zasifruj, rozsifruj, jeObalka, ulozKlic, nactiKlic, zapomenKlic, SifraError, MIN_HESLO } from './sifra.js?v=my0l5a8f';
+import { createBusiness } from './podnikani.js?v=my1uy10h';
+import { createInvest } from './investice.js?v=my1uy10h';
+import { createPrehled } from './prehled.js?v=my1uy10h';
+import { createPohyby } from './pohyby.js?v=my1uy10h';
+import { kUtraceni, balicky, prubeh, ctiUtratu, najdiBalicek, klicPopisu, presun } from './mesic.js?v=my1uy10h';
+import { ozivStranku, odejdi } from './animace.js?v=my1uy10h';
+import { h, icoBox, tecky, veta, prstenec, sloupce, posuvnik, panel, bar as ukazatel, btn as tlacitko, openForm, timeChart } from './ui.js?v=my1uy10h';
+import { WIDGET_SOUBOR, UCEL_WIDGET, novyKlicWidgetu, klicWidgetu, kodWidgetu, obsahWidgetu } from './widget.js?v=my1uy10h';
+import { klicZHesla, zasifruj, rozsifruj, jeObalka, ulozKlic, nactiKlic, zapomenKlic, SifraError, MIN_HESLO } from './sifra.js?v=my1uy10h';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -884,11 +885,11 @@ class SyncError extends Error {
   constructor(message, code) { super(message); this.code = code; }
 }
 
-async function gh(cfg, method, body, accept = 'application/vnd.github+json') {
+async function gh(cfg, method, body, accept = 'application/vnd.github+json', soubor = cfg.sifra ? SYNC_FILE : SYNC_FILE_STARY) {
   let res;
   try {
     // cfg.api jen pro testování proti náhradnímu serveru.
-    res = await fetch(`${cfg.api || 'https://api.github.com'}/repos/${cfg.repo}/contents/${cfg.sifra ? SYNC_FILE : SYNC_FILE_STARY}`, {
+    res = await fetch(`${cfg.api || 'https://api.github.com'}/repos/${cfg.repo}/contents/${soubor}`, {
       method,
       cache: 'no-store',
       headers: {
@@ -953,6 +954,44 @@ async function overSoukromy(cfg) {
   if (!res.ok) throw new SyncError('Repozitář nenalezen. Zkontroluj název a že token k němu má přístup.', 'auth');
   if ((await res.json()).private !== true) throw new SyncError('Repozitář je veřejný, data do něj neposílám. Přepni ho na GitHubu na soukromý.', 'auth');
   soukromyOveren = cfg.repo;
+}
+
+/* ---------- souhrn pro widget v iPhonu ----------
+   Posílá ho to zařízení, kde se něco změnilo, hned po datech. Zápis jen
+   když je obsah jiný, jinak by přibýval každou minutu. */
+let widgetPoslano = '';
+let widgetChyba = '';
+async function posliWidget(cfg) {
+  const w = data.settings.widget;
+  if (!cfg.sifra || !w?.klic || !data.periods.length) return;
+  const ted = periodForDate(todayIso());
+  const dalsi = data.periods.filter((p) => p.from >= ted.to).sort((a, b) => a.from.localeCompare(b.from))[0];
+  invest.fresh();
+  const obsah = obsahWidgetu({
+    dnes: todayIso(),
+    obdobi: [ted, dalsi].filter(Boolean).map((p) => { const s = souhrnMesice(p); return { od: p.from, do: p.to, utratit: s.utratit, platby: s.platby }; }),
+    dan: biz.kOdlozeni(),
+    invest: invest.souhrn(),
+  });
+  const otisk = w.klic + stable(obsah);
+  if (otisk === widgetPoslano) return;
+  const key = await klicWidgetu(w.klic);
+  for (let pokus = 0; ; pokus++) {
+    const tam = await gh(cfg, 'GET', null, undefined, WIDGET_SOUBOR);
+    let stary = null;
+    if (tam) try { stary = await rozsifruj(key, JSON.parse(b64decode(tam.content)), UCEL_WIDGET); } catch { /* starý klíč, přepíše se */ }
+    if (stary) { delete stary.kdy; if (same(stary, obsah)) break; }
+    try {
+      await gh(cfg, 'PUT', {
+        message: `Widget ${new Date().toLocaleString('cs-CZ')}`,
+        content: b64encode(JSON.stringify(await zasifruj(key, { ...obsah, kdy: new Date().toISOString() }, UCEL_WIDGET))),
+        ...(tam ? { sha: tam.sha } : {}),
+      }, undefined, WIDGET_SOUBOR);
+      break;
+    } catch (err) { if (err.code !== 'conflict' || pokus >= 2) throw err; }
+  }
+  widgetPoslano = otisk;
+  widgetChyba = '';
 }
 
 /* ---------- průběh ---------- */
@@ -1074,6 +1113,9 @@ async function syncNow({ firstChoice = null } = {}) {
       else if (stable(syncable(data)) === localStr && !rozepsano()) { await applySynced(result); zapisBase(); }
       else syncAgain = true;                              // mezitím další úprava - sloučí se v dalším kole
       setSyncState('ok');
+      // Chyba widgetu nesmí vypadat, že se nepovedla synchronizace.
+      if (!syncAgain) await posliWidget(cfg).catch((err) => { widgetChyba = err.message; });
+      renderWidget();
       // Doklady z podnikání jdou až po datech, ať se commity nepřetahují.
       biz?.afterSync().catch(() => {});
       return;
@@ -1120,7 +1162,17 @@ function renderSyncSettings() {
   if (cfg) $('#syncRepoName').textContent = cfg.repo;
   $('#syncPlain').hidden = !cfg || !!cfg.sifra;
   $('#syncLocked').hidden = !cfg?.sifra;
+  renderWidget();
   paintSyncState();
+}
+
+function renderWidget() {
+  const ma = !!data.settings.widget?.klic;
+  $('#widgetBox').hidden = !syncConfig()?.sifra;
+  $('#widgetNovyBtn').hidden = ma;
+  $('#widgetKopieBtn').hidden = $('#widgetOffBtn').hidden = !ma;
+  $('#widgetStav').textContent = !ma ? 'Widget ukáže, kolik můžeš denně utratit, nejbližší platby, balíčky, daně a investice. Dostane vlastní klíč, kterým jde přečíst jen tenhle souhrn, ne celý rozpočet.'
+    : widgetChyba ? `Souhrn pro widget se nepodařilo poslat: ${widgetChyba}` : widgetPoslano ? 'Zapnuto. Souhrn pro widget je na GitHubu a obnovuje se sám.' : 'Zapnuto, souhrn se pošle při nejbližší synchronizaci.';
 }
 
 /* ------------------------------------------------------------
@@ -4452,6 +4504,36 @@ $('#syncForm').addEventListener('submit', async (e) => {
 $('#syncNowBtn').addEventListener('click', () => syncNow());
 $('#syncOffBtn').addEventListener('click', () => disconnectSync());
 
+/* Klíč widgetu jde s daty, aby souhrn uměl poslat počítač i telefon. */
+async function kopirujKlicWidgetu() {
+  try {
+    await navigator.clipboard.writeText(kodWidgetu(syncConfig().repo, data.settings.widget.klic));
+    toast('Klíč je zkopírovaný. Vlož ho do Scriptable.');
+  } catch { toast('Zkopírovat se nepovedlo, zkus to ještě jednou.'); }
+}
+$('#widgetNovyBtn').addEventListener('click', () => {
+  data.settings.widget = { klic: novyKlicWidgetu(), od: todayIso() };
+  undoSnapshot = null;   // „Vrátit“ z dřívějška by klíč zase zahodilo
+  widgetPoslano = widgetChyba = '';
+  save({ now: true });
+  renderWidget();
+  kopirujKlicWidgetu();
+});
+$('#widgetKopieBtn').addEventListener('click', kopirujKlicWidgetu);
+$('#widgetOffBtn').addEventListener('click', () => confirmDelete('Zrušit klíč widgetu a smazat jeho souhrn z GitHubu? Widget v telefonu přestane ukazovat částky.', async () => {
+  const cfg = syncConfig();
+  try {
+    const tam = cfg && await gh(cfg, 'GET', null, undefined, WIDGET_SOUBOR);
+    if (tam) await gh(cfg, 'DELETE', { message: 'Widget zrušen', sha: tam.sha }, undefined, WIDGET_SOUBOR);
+  } catch (err) { toast(`Zrušit se nepovedlo: ${err.message}`); return; }
+  delete data.settings.widget;
+  undoSnapshot = null;
+  widgetPoslano = widgetChyba = '';
+  save({ now: true });
+  renderWidget();
+  toast('Widget je zrušený.');
+}, 'Zrušit'));
+
 // Kdy synchronizovat: po startu, po návratu do aplikace, po připojení
 // k internetu a každou minutu, dokud je okno vidět.
 addEventListener('online', () => scheduleSync(300));
@@ -4535,8 +4617,7 @@ const polozkySporeni = () => data.periods.flatMap((p) => p.blocks.filter((b) => 
 const sporeniRozpoctu = (id) => [...new Set(polozkySporeni().filter((it) => !id || it.id === id).map((it) => it.label.trim()))];
 const zaplacenoOd = (label, od) => (label && od ? polozkySporeni().filter((it) => it.label.trim() === label && it.paid && it.paidAt > od).reduce((s, it) => s + (it.actual ?? it.plan ?? 0), 0) : 0);
 
-function souhrnMesice() {
-  const p = periodForDate(todayIso());
+function souhrnMesice(p = periodForDate(todayIso())) {
   const konci = daysUntil(p.to);
   return {
     name: p.name, to: p.to, konci, dny: Math.max(0, konci),
@@ -4544,7 +4625,7 @@ function souhrnMesice() {
     // Spoření v tomhle období už celé odešlo, takže k němu není co připomínat.
     nasporeno: ((l) => l.length > 0 && l.every(isDone))(p.blocks.filter((b) => kindOf(b) === 'sporeni').flatMap((b) => b.items).filter(isPayable)),
     platby: allItems(p).filter((it) => isPayable(it) && !isDone(it) && !it.split)
-      .map((it) => ({ label: it.label, left: leftOf(it), due: dueDate(it, p) }))
+      .map((it) => ({ label: it.label, left: leftOf(it), due: dueDate(it, p), sama: !!it.auto && !it.autoSkip }))
       .sort((a, b) => (a.due || '9').localeCompare(b.due || '9')),
   };
 }

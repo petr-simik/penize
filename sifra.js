@@ -22,13 +22,13 @@ const IV = 12;
 export class SifraError extends Error {}
 
 const enc = new TextEncoder();
-const doB64 = (buf) => {
+export const doB64 = (buf) => {
   const b = new Uint8Array(buf);
   let s = '';
   for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
   return btoa(s);
 };
-const zB64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+export const zB64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
 export const jeObalka = (o) => !!o && typeof o === 'object' && o.typ === TYP;
 

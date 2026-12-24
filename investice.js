@@ -3,11 +3,11 @@
    Data: data.invest. Výpočty jsou ve vypocty.js, tady je okno.
    Klíč k Trading 212 tu nikdy není, ten zná jen server v počítači.
    ============================================================ */
-import * as vyp from './vypocty.js?v=my0l5a8f';
-import { hlavniCinnost, potrebnyObrat, parametry } from './dane.js?v=my0l5a8f';
-import { h, ico, icoBox, pct, cislo, kratce, tile, panel, bar, seg, btn, openForm, timeChart, krivka, legend, tecky, veta, posuvnik } from './ui.js?v=my0l5a8f';
-import { createTrh } from './trh.js?v=my0l5a8f';
-import { ctiPrehled, hodnotaUctu, komuPatri } from './conseq.js?v=my0l5a8f';
+import * as vyp from './vypocty.js?v=my1uy10h';
+import { hlavniCinnost, potrebnyObrat, parametry } from './dane.js?v=my1uy10h';
+import { h, ico, icoBox, pct, cislo, kratce, tile, panel, bar, seg, btn, openForm, timeChart, krivka, legend, tecky, veta, posuvnik } from './ui.js?v=my1uy10h';
+import { createTrh } from './trh.js?v=my1uy10h';
+import { ctiPrehled, hodnotaUctu, komuPatri } from './conseq.js?v=my1uy10h';
 
 const DRUHY = {
   etf: 'ETF', akcie: 'Akcie', fond: 'Podílový fond', krypto: 'Krypto',
