@@ -3,8 +3,9 @@
    Čtení a třídění dělá vypisy.js, tady je jen okno.
    Dokud člověk nepotvrdí, do rozpočtu se nic nezapíše.
    ============================================================ */
-import { h, ico, panel, btn } from './ui.js?v=my1v55gi';
-import * as vy from './vypisy.js?v=my1v55gi';
+import { h, ico, panel, btn } from './ui.js?v=my8k46ph';
+import * as vy from './vypisy.js?v=my8k46ph';
+import { novePrevody, zapisPrevody } from './obalky.js?v=my8k46ph';
 
 const BANKY = { air: 'Air Bank', t212: 'Trading 212' };
 
@@ -81,6 +82,14 @@ export function createPohyby(api) {
     const uniq = (l) => [...new Map(l.map((x) => [x[0], x])).values()];
     if (s.prijem) {
       skup.push(['Příjmy v rozpočtu', uniq(obdobi.flatMap((p) => p.income.filter((i) => !i.link && i.label?.trim()).map((i) => [vy.cilText({ t: 'prijem', l: i.label.trim() }), i.label.trim()])))]);
+      const sh = D.shared || {}, lide = (sh.people || []).filter((x) => !x.me);
+      // Celé vyrovnání, nebo jen jeden druh nákupu: otevřený, nebo takový, co se opakuje.
+      const vraceni = lide.flatMap((x) => {
+        const jeho = (sh.entries || []).filter((e) => e.shares?.[x.id] && e.paidBy !== x.id);
+        const druhy = [...new Set(jeho.map((e) => e.label))].filter((l) => jeho.some((e) => e.label === l && !e.settled?.[x.id]) || jeho.filter((e) => e.label === l).length > 1);
+        return [[vy.cilText({ t: 'vraceni', b: x.id }), `${x.name}: vrací, co dluží`], ...druhy.map((l) => [vy.cilText({ t: 'vraceni', b: x.id, l }), `${x.name}: jen ${l}`])];
+      });
+      if (vraceni.length) skup.push(['Vrací mi za společné nákupy', vraceni]);
       const nove = [[vy.cilText({ t: 'novyprijem' }), 'Nový řádek v příjmech']];
       if (D.business?.settings?.start) nove.unshift([vy.cilText({ t: 'biz' }), 'Příjem z focení (Podnikání)']);
       skup.push(['Něco nového', nove]);
@@ -97,16 +106,19 @@ export function createPohyby(api) {
     skup.push(['Nezapisovat', [[vy.cilText({ t: 'prevod' }), 'Převod mezi mými účty'], [vy.cilText({ t: 'preskoc' }), 'Nezapisovat']]]);
     // Co je vybrané, musí být v nabídce, i když ta položka v tomhle období není.
     const ted = vy.cilText(s.cil);
-    if (ted && !skup.some(([, l]) => l.some(([k]) => k === ted))) skup.unshift(['Zapamatované', [[ted, s.cil.l || s.cil.b || 'Zapamatované']]]);
+    if (ted && !skup.some(([, l]) => l.some(([k]) => k === ted))) skup.unshift(['Zapamatované', [[ted, s.cil.t === 'vraceni' ? 'Vrací za společné nákupy' : s.cil.l || s.cil.b || 'Zapamatované']]]);
     return skup;
   }
 
   function kamText(r) {
     const k = r.krok;
     if (!k || k.chyba) return '';
-    if (k.o === 'par') return `Už zapsané: ${r.par.label}, ${kc(r.par.kc)}, ${denKratce(r.par.den)}`;
+    const dovetek = r.ceka ? ', banka ji ještě nezaúčtovala' : '';
+    if (k.o === 'par') return `Už zapsané: ${r.par.label}, ${kc(r.par.kc)}, ${denKratce(r.par.den)}${dovetek}`;
     if (k.o === 'faktura') return `${r.faktura.zaplacena ? 'Už je v Podnikání' : 'Zaplacená faktura'}: ${r.faktura.label}`;
-    return { utrata: 'útrata z balíčku', spolecne: 'společný nákup, do balíčku můj podíl', platba: 'odškrtnu jako zaplacené', nova: 'nová položka', prijem: 'příjem', novyprijem: 'nový příjem', biz: 'příjem do Podnikání' }[k.o] + (k.obdobi ? `, ${k.obdobi}` : '');
+    if (k.o === 'vraceno') return `${k.kdo}: ${k.popis}, už máš odškrtnuté ručně`;
+    if (k.o === 'vraceni') return `${k.kdo} vyrovná: ${k.popis}${k.rozdil > 1 ? `. O ${kc(k.rozdil)} míň, než je podíl, ty zaplatíš ty` : ''}`;
+    return { utrata: 'útrata z balíčku', spolecne: 'společný nákup za všechny', platba: 'odškrtnu jako zaplacené', nova: 'nová položka', prijem: 'příjem', novyprijem: 'nový příjem', biz: 'příjem do Podnikání' }[k.o] + (k.obdobi ? `, ${k.obdobi}` : '') + dovetek;
   }
   const varText = (r) => (r.varovani === 'rucni' ? `Ručně tu máš ${kc(r.podezrely.kc)} z ${denKratce(r.podezrely.den)} a platbu k tomu jsem nenašel. Jestli v tom tahle je, nech ji nezaškrtnutou.` : r.varovani);
 
@@ -114,6 +126,7 @@ export function createPohyby(api) {
     dlg?.close();
     const pohyby = [...new Map(nactene.flatMap((n) => n.pohyby).map((p) => [p.id, p])).values()];
     let od = odkdy(), stav, sekce;
+    const spor = novePrevody(api.data.invest, nactene);
     const telo = h('div', { class: 'sheet-body pohyby' });
     const souhrn = h('p', { class: 'pohyby-souhrn', role: 'status' });
     const zapsat = h('button', { type: 'button', class: 'btn btn-primary', onclick: potvrd });
@@ -139,8 +152,8 @@ export function createPohyby(api) {
     function paintFoot() {
       const k = vy.kontrola(pohyby, stav);
       const n = k.zapsat.n + k.parovat.n;
-      zapsat.textContent = n ? `Zapsat ${plateb(n)}` : 'Zapsat';
-      zapsat.disabled = !n && !stav.skupiny.some((s) => s.jak === 'clovek' && s.cil);
+      zapsat.textContent = n ? `Zapsat ${plateb(n)}` : spor.radky.length ? 'Zapsat spoření' : 'Zapsat';
+      zapsat.disabled = !n && !spor.radky.length && !stav.opravy.length && !stav.skupiny.some((s) => s.jak === 'clovek' && s.cil);
       souhrn.textContent = k.nerozhodnuto.n ? `${plateb(k.nerozhodnuto.n)} ${skloneni(k.nerozhodnuto.n, 'zůstane', 'zůstanou', 'zůstane')} na příště` : 'Všechno je zařazené';
       kontrolaEl.replaceChildren(...souctyEl(k));
     }
@@ -185,7 +198,7 @@ export function createPohyby(api) {
           s.tip === 'biz' && !s.cil && h('p', { class: 'hint', text: 'Přišlo to od někoho nového. Je to platba za focení?' }),
           s.duvod && s.jak !== 'clovek' && h('p', { class: 'hint', text: `${s.duvod}.` }),
           spolecny && h('label', { class: 'field-check' }, h('input', { type: 'checkbox', checked: !s.sam, onchange: (e) => { s.sam = !e.target.checked; vy.prepocti(api.data, stav, s); paint(); } }),
-            h('span', null, 'Společný nákup', h('em', { text: 'Rozdělí se mezi vás jako obvykle, do balíčku jde jen tvůj podíl.' }))),
+            h('span', null, 'Společný nákup', h('em', { text: 'Zapíše se celý a rozdělí se mezi vás jako obvykle. Až ti ostatní zaplatí, zůstane v balíčku tvůj podíl.' }))),
           n === 1 || varuje ? seznam : h('details', null, h('summary', { text: `Jednotlivé platby (${n})` }), seznam),
         ].filter(Boolean));
         paintFoot();
@@ -210,12 +223,19 @@ export function createPohyby(api) {
       telo.replaceChildren(...[
         h('p', { class: 'form-note', text: nactene.map((n) => `${BANKY[n.zdroj]}: ${denKratce(n.od)} až ${fmtDate(n.do)}`).join('. ') + '. Dokud nedáš Zapsat, nic se nemění.' }),
         h('div', { class: 'field pohyby-od' }, h('label', { for: 'pohybyOd', text: 'Zapisovat platby od' }), datum, h('p', { class: 'hint', text: 'Starší nechám být, máš je zapsané ručně.' })),
+        stav.opravy.length > 0 && h('section', { class: 'pohyby-sekce' }, h('h3', { text: 'Banka upřesnila částku' }), h('ul', null, stav.opravy.map((o) =>
+          h('li', { class: 'pohyb' }, h('p', { class: 'hint', text: `${o.kdo}, ${denKratce(o.den)}: ${kc(o.z)}, správně ${kc(o.na)}. ${o.sam ? 'Opravím to při zápisu.' : 'Oprav si to prosím ručně.'}` }))))),
+        stav.zmizele.length > 0 && h('section', { class: 'pohyby-sekce' }, h('h3', { text: 'Ve výpisu už není' }), h('p', { class: 'hint', text: 'Tyhle platby jsem zapsal, než je banka zaúčtovala, a teď ve výpisu chybí. Nejspíš je zrušila. Jestli peníze neodešly, smaž je v balíčku.' }),
+          h('ul', null, stav.zmizele.map((o) => h('li', { class: 'pohyb' }, h('p', { class: 'hint is-warn', text: `${o.kdo || 'Platba kartou'}, ${denKratce(o.den)}, ${kc(o.kc)}` }))))),
+        spor.radky.length > 0 && h('section', { class: 'pohyby-sekce' }, h('h3', { text: 'Spořicí účet' }),
+          h('p', { class: 'hint', text: `${spor.radky.length} ${skloneni(spor.radky.length, 'nový převod', 'nové převody', 'nových převodů')}. Podle obálek z nich dopočítám zůstatek a cíle, do výdajů se nepíšou.` }),
+          spor.dira && h('p', { class: 'hint is-warn', text: `Mezi ${denKratce(spor.dira[0])} a ${denKratce(spor.dira[1])} mi chybí výpis. Nahraj radši jeden delší, jinak zůstatek nemusí sedět.` })),
         cast('Vyber, kam patří', 'Stačí jednou, příště to poznám sám. Co nevybereš, zeptám se znovu.', sekce.vyber),
         cast('Zkontroluj', 'Tohle jsem odhadl podle názvu, částky nebo tvých ručních zápisů.', sekce.zkontroluj),
         cast('Jasné', 'Podle toho, co ses mě naučil, nebo už to máš zapsané ručně.', sekce.jasne, sekce.vyber.length + sekce.zkontroluj.length > 0),
         cast('Nezapisuje se', 'Převody mezi tvými účty, vklady do akcií, úroky a vrácené drobné nejsou příjem ani výdaj. Když je něco jinak, vyber kam to patří.', sekce.nic, true),
         stav.ceka.length > 0 && h('p', { class: 'hint', text: `${plateb(stav.ceka.length)} banka ještě nezaúčtovala, ${skloneni(stav.ceka.length, 'načte', 'načtou', 'načte')} se příště.` }),
-        !stav.skupiny.length && h('p', { class: 'form-note', text: 'Nic nového. Všechno ze souboru už je vyřízené.' }),
+        !stav.skupiny.length && !stav.opravy.length && !spor.radky.length && h('p', { class: 'form-note', text: 'Nic nového. Všechno ze souboru už je vyřízené.' }),
         mimo.length && h('p', { class: 'hint', text: `Kategorie ${mimo.join(', ')} neposílá výdaje do Podnikání. Zapneš to v Podnikání, Nastavení.` }),
         h('details', { class: 'pohyby-sekce' }, h('summary', { text: 'Součty souboru' }), kontrolaEl),
       ].filter(Boolean));
@@ -225,11 +245,18 @@ export function createPohyby(api) {
     function potvrd() {
       const k = vy.kontrola(pohyby, stav);
       if (!k.sedi) { toast('Součet nesedí na soubor, nic jsem nezapsal.'); return; }
+      if (api.data.invest) { zapisPrevody(api.data.invest, nactene); api.invest.fresh(); api.invest.zapisDen(); }
+      const rozpocet = k.zapsat.n + k.parovat.n || stav.opravy.length || stav.skupiny.some((s) => s.jak === 'clovek' && s.cil);
+      if (!rozpocet) {   // nové jsou jen převody na spoření, není co vracet
+        dlg.close(); api.renderAll(); api.save({ now: true });
+        toast('Zůstatek spoření a cíle jsou dopočítané.');
+        return;
+      }
       const out = vy.zapis(api.data, stav, { davka: api.uid(), at: new Date().toISOString(), od, podily: api.podily, kategorie: api.kategoriePrijmu });
       dlg.close();
       api.renderAll();
       api.save({ now: true });
-      toast(out.n ? `Zapsáno: ${plateb(out.n)}.` : 'Zapamatováno.', 'Vrátit zpět', () => vratit(out.davka));
+      toast(out.n ? `Zapsáno: ${plateb(out.n)}.` : stav.opravy.length ? 'Částky jsou opravené.' : 'Zapamatováno.', 'Vrátit zpět', () => vratit(out.davka));
     }
 
     paintAll();

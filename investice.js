@@ -3,11 +3,12 @@
    Data: data.invest. Výpočty jsou ve vypocty.js, tady je okno.
    Klíč k Trading 212 tu nikdy není, ten zná jen server v počítači.
    ============================================================ */
-import * as vyp from './vypocty.js?v=my1v55gi';
-import { hlavniCinnost, potrebnyObrat, parametry } from './dane.js?v=my1v55gi';
-import { h, ico, icoBox, pct, cislo, kratce, tile, panel, bar, seg, btn, openForm, timeChart, krivka, legend, tecky, veta, posuvnik } from './ui.js?v=my1v55gi';
-import { createTrh } from './trh.js?v=my1v55gi';
-import { ctiPrehled, hodnotaUctu, komuPatri } from './conseq.js?v=my1v55gi';
+import * as vyp from './vypocty.js?v=my8k46ph';
+import { hlavniCinnost, potrebnyObrat, parametry } from './dane.js?v=my8k46ph';
+import { h, ico, icoBox, pct, cislo, kratce, tile, panel, bar, seg, btn, openForm, timeChart, krivka, legend, tecky, veta, posuvnik } from './ui.js?v=my8k46ph';
+import { createTrh } from './trh.js?v=my8k46ph';
+import { stavObalek, zmenaOd, tempo } from './obalky.js?v=my8k46ph';
+import { ctiPrehled, hodnotaUctu, komuPatri } from './conseq.js?v=my8k46ph';
 
 const DRUHY = {
   etf: 'ETF', akcie: 'Akcie', fond: 'Podílový fond', krypto: 'Krypto',
@@ -67,7 +68,7 @@ export function createInvest(api) {
     if (!d.invest || typeof d.invest !== 'object') d.invest = {};
     const i = d.invest;
     i.settings = { ...VYCHOZI, ...(i.settings || {}) };
-    for (const k of ['tituly', 'pohyby', 'ucty', 'dluhy', 'veci', 'cile', 'historie', 'sledovane', 'pravidla', 'vytahy']) if (!Array.isArray(i[k])) i[k] = [];
+    for (const k of ['tituly', 'pohyby', 'ucty', 'dluhy', 'veci', 'cile', 'historie', 'sledovane', 'pravidla', 'vytahy', 'obalky', 'sporPohyby']) if (!Array.isArray(i[k])) i[k] = [];
     for (const k of ['kurzy', 'hist', 'denni']) if (!i[k] || typeof i[k] !== 'object') i[k] = {};
     return i;
   }
@@ -189,6 +190,9 @@ export function createInvest(api) {
     const rocne = vyp.xirr(sTokem.flatMap((s) => s.toky), sum(sTokem, (s) => s.hodnota), dnes);
     // Když je Trading 212 připojený, ručně psaný účet stejného jména by se počítal dvakrát.
     const ucty = i.ucty.filter((u) => !(i.t212 && /trading ?212/i.test(u.nazev))).map((u) => ({ ...u }));
+    // Spořicí účet: k zapsanému zůstatku převody, které od té doby přišly z výpisu.
+    const sporici = ucty.find((u) => u.druh === 'sporici');
+    if (sporici?.zustatek != null && zmenaOd(i, sporici.at)) Object.assign(sporici, { zustatek: Math.round((sporici.zustatek + zmenaOd(i, sporici.at)) * 100) / 100, dopocet: i.sporDo });
     if (i.t212) ucty.push({ id: 't212', nazev: 'Trading 212, volné peníze', druh: 'bezny', zustatek: i.t212.hotovost, at: i.t212.at?.slice(0, 10), auto: true });
     const hotovost = sum(ucty, (u) => u.zustatek);
     const dluhy = i.dluhy.map((d) => {
@@ -659,16 +663,20 @@ export function createInvest(api) {
     const jeCastka = (v) => v.typ === 'castka';
     const sporici = (v) => ['castka', 'rezerva'].includes(v.typ);
     const m = souhrn();
+    const obalky = c ? stavObalek(I()).filter((o) => o.cil === c.id) : [];
+    const radky = [...new Set([...m.plan.naCile.map((x) => x.label), c?.rozpocet].filter(Boolean))];
     form({
       title: c ? c.nazev : 'Nový cíl', color: 'teal',
+      note: obalky.length ? `Plní se z ${obalky.length > 1 ? 'obálek' : 'obálky'} ${obalky.map((o) => o.nazev).join(', ')}.` : null,
       fields: [
         { key: 'nazev', label: 'Název', required: true, placeholder: 'třeba Nový objektiv' },
         !c && { key: 'typ', label: 'Druh', type: 'volba', options: [['castka', 'Naspořit částku'], ['rezerva', 'Rezerva na pár měsíců'], ['nezavislost', 'Brzký důchod'], ['foceni', 'Focení jako hlavní příjem']] },
         { key: 'cil', label: 'Kolik potřebuju', type: 'kc', when: jeCastka, required: true },
         { key: 'mesicu', label: 'Na kolik měsíců výdajů', type: 'cislo', when: (v) => v.typ === 'rezerva', required: true, hint: `Nutné výdaje máš ${fmtCzk(m.plan.nutne)} měsíčně. Vedle zaměstnání stačí 3 měsíce, než půjdeš na focení naplno, měj aspoň 6.` },
-        { key: 'ucet', label: 'Kde ty peníze leží', type: 'volba', options: [['', 'Zapíšu sám'], ...I().ucty.map((u) => [u.id, u.nazev])], when: sporici, hint: 'Když je na jednom účtu víc cílů, plní se podle pořadí. Peníze odložené na daně se nepočítají.' },
-        { key: 'mam', label: 'Už mám', type: 'kc', when: (v) => sporici(v) && !v.ucet },
-        { key: 'pevne', label: 'Posílat pevně měsíčně', type: 'kc', when: sporici, hint: 'Prázdné: cíl dostane, co zbyde po cílech nad ním.' },
+        { key: 'ucet', label: 'Kde ty peníze leží', type: 'volba', options: [['', 'Zapíšu sám'], ...I().ucty.map((u) => [u.id, u.nazev])], when: (v) => sporici(v) && !obalky.length, hint: 'Když je na jednom účtu víc cílů, plní se podle pořadí. Peníze odložené na daně se nepočítají.' },
+        { key: 'mam', label: 'Už mám', type: 'kc', when: (v) => sporici(v) && !v.ucet && !obalky.length },
+        { key: 'rozpocet', label: 'Kolik na něj měsíčně jde', type: 'volba', options: [['', 'Napíšu sám, nebo co zbyde'], ...radky.map((x) => [x, `Podle rozpočtu: ${x}`])], when: sporici, hint: 'Založ si v Měsíci ve Spoření řádek pro každý cíl a tady ho vyber.' },
+        { key: 'pevne', label: 'Posílat pevně měsíčně', type: 'kc', when: (v) => sporici(v) && !v.rozpocet, hint: 'Prázdné: cíl dostane, co zbyde po cílech nad ním.' },
         { key: 'duchod', label: 'V kolika letech chci přestat', type: 'cislo', when: (v) => v.typ === 'nezavislost', half: true, unit: 'let' },
         { key: 'narozeni', label: 'Rok narození', type: 'cislo', when: (v) => v.typ === 'nezavislost', half: true },
         { key: 'vydaje', label: 'Kolik měsíčně potřebuju na život', type: 'kc', when: (v) => v.typ === 'nezavislost', hint: `Podle rozpočtu teď ${fmtCzk(m.plan.zivot)} bez splátek, spoření a podnikání.` },
@@ -676,7 +684,7 @@ export function createInvest(api) {
         { key: 'naklady', label: 'Náklady na focení měsíčně', type: 'kc', when: (v) => v.typ === 'foceni', hint: 'Programy, technika, doprava, reklama' },
       ].filter(Boolean),
       values: {
-        typ: 'castka', ...(c || {}), ucet: c?.ucet || '',
+        typ: 'castka', ...(c || {}), ucet: c?.ucet || '', rozpocet: c?.rozpocet || '',
         duchod: S().duchod, narozeni: S().narozeni, vydaje: vydajeNaZivot(),
         vydajeFoceni: c?.vydajeFoceni ?? m.plan.zivot + m.plan.splatkyCelkem, naklady: c?.naklady ?? m.plan.podnikani,
       },
@@ -684,7 +692,7 @@ export function createInvest(api) {
         if (v.typ === 'nezavislost' && v.narozeni && (v.narozeni < 1930 || v.narozeni > Number(todayIso().slice(0, 4)) - 10)) return 'Rok narození piš celý, třeba 1998';
         zmen((i) => {
           const cist = { nazev: v.nazev, typ: v.typ };
-          if (sporici(v)) Object.assign(cist, { ucet: v.ucet || null, mam: v.ucet ? null : v.mam ?? null, pevne: v.pevne ?? null });
+          if (sporici(v)) Object.assign(cist, { ucet: v.ucet || null, mam: v.ucet ? null : v.mam ?? null, pevne: v.pevne ?? null, rozpocet: v.rozpocet || null });
           if (jeCastka(v)) cist.cil = v.cil;
           if (v.typ === 'rezerva') cist.mesicu = v.mesicu;
           if (v.typ === 'foceni') Object.assign(cist, { naklady: v.naklady, vydajeFoceni: v.vydajeFoceni });
@@ -693,7 +701,7 @@ export function createInvest(api) {
         }, 'Uloženo');
         return undefined;
       },
-      onDelete: c && (() => zmen((i) => { i.cile = i.cile.filter((x) => x.id !== c.id); }, 'Cíl je pryč')),
+      onDelete: c && (() => zmen((i) => { i.cile = i.cile.filter((x) => x.id !== c.id); for (const o of i.obalky) if (o.cil === c.id) o.cil = null; }, 'Cíl je pryč')),
     });
   }
 
@@ -714,29 +722,41 @@ export function createInvest(api) {
   // Kolik je na účtu opravdu volných peněz: bez toho, co patří státu.
   const volneNaUctu = (u) => Math.max(0, (u.zustatek || 0) - (souhrn().dane.ucet && u.id === 'u-' + souhrn().dane.ucet ? souhrn().dane.odlozeno : 0));
 
+  // Kolik na cíl chodí měsíčně: podle řádku v rozpočtu, nebo pevná částka.
+  const mesicneNa = (c) => (c.rozpocet ? sum(souhrn().plan.naCile.filter((x) => x.label === c.rozpocet), (x) => x.castka) : c.pevne || 0);
+
   function cile(naCile = mesicneNaCile()) {
     const m = souhrn();
-    const zbyva = new Map(I().ucty.map((u) => [u.id, volneNaUctu(u)]));
+    const zbyva = new Map(m.ucty.map((u) => [u.id, volneNaUctu(u)]));
+    // Obálka, která patří k cíli, plní jen jeho. O zbytek účtu se cíle dělí podle pořadí.
+    const zObalek = new Map();
+    const cile = new Set(I().cile.map((c) => c.id));
+    for (const o of stavObalek(I())) if (o.cil && cile.has(o.cil) && !o.dane) zObalek.set(o.cil, (zObalek.get(o.cil) || 0) + o.stav);
+    const spor = m.ucty.find((u) => u.druh === 'sporici');
+    if (spor) zbyva.set(spor.id, Math.max(0, zbyva.get(spor.id) - sum([...zObalek.values()], (x) => x)));
     const penize = new Map();
     for (const c of I().cile) {
       if (!['castka', 'rezerva'].includes(c.typ)) continue;
       const cil = c.typ === 'rezerva' ? Math.round((c.mesicu || 3) * m.plan.nutne) : c.cil || 0;
       let mam = c.mam || 0;
-      if (c.ucet) {
+      if (zObalek.has(c.id)) mam = Math.max(0, zObalek.get(c.id));
+      else if (c.ucet) {
         // Jeden účet, víc cílů: každá koruna se počítá jen jednou.
         mam = Math.min(zbyva.get(c.ucet) || 0, cil);
         zbyva.set(c.ucet, (zbyva.get(c.ucet) || 0) - mam);
       }
       penize.set(c.id, { cil, mam });
     }
-    const plan = vyp.planCilu([...penize].filter(([, p]) => p.cil).map(([id, p]) => ({ id, ...p, pevne: I().cile.find((c) => c.id === id).pevne || 0 })), naCile);
+    const plan = vyp.planCilu([...penize].filter(([, p]) => p.cil).map(([id, p]) => ({ id, ...p, pevne: mesicneNa(I().cile.find((c) => c.id === id)) })), naCile);
+    // Peníze ostatních cílů jsou v nouzi taky po ruce.
+    const vNouzi = (id) => sum([...penize].filter(([k]) => k !== id && I().cile.find((c) => c.id === k).typ === 'castka'), ([, p]) => p.mam);
     return I().cile.map((c) => {
       if (penize.has(c.id)) {
         const { cil, mam } = penize.get(c.id);
         const color = c.typ === 'rezerva' ? 'teal' : 'green';
         if (!cil) return { c, podil: 0, mam, text: 'doplň, kolik potřebuješ', kdy: '', mesicu: null, color, chybi: true };
         const mes = plan.get(c.id);
-        return { c, cil, mam, podil: mam / cil, mesicu: mes, color, text: `${fmtCzk(mam)} z ${fmtCzk(cil)}`, kdy: mes === 0 ? 'hotovo' : kdyMesic(mes) || 'takhle nevychází' };
+        return { c, cil, mam, podil: mam / cil, mesicu: mes, color, text: `${fmtCzk(mam)} z ${fmtCzk(cil)}${c.typ === 'rezerva' && vNouzi(c.id) >= 1 ? `, v nouzi i ${fmtCzk(vNouzi(c.id))} z dalších cílů` : ''}`, kdy: mes === 0 ? 'hotovo' : kdyMesic(mes) || 'takhle nevychází' };
       }
       if (c.typ === 'nezavislost') {
         const cil = vyp.cilNezavislosti(vydajeNaZivot(), S().mira / 100);
@@ -1185,12 +1205,48 @@ export function createInvest(api) {
     const foto = list.find((x) => x.c.typ === 'foceni');
     const sipka = (x, d, vypnuto) => h('button', { type: 'button', class: 'icon-btn', disabled: vypnuto, 'aria-label': `${x.c.nazev}: posunout ${d < 0 ? 'nahoru' : 'dolů'}`, onclick: () => posun(x.c.id, d) }, ico('i-chevron', `ico ${d < 0 ? 'ico-up' : 'ico-down'}`));
     return [
-      panel({ title: 'Co je teď na řadě', color: 'teal', note: `Na cíle jde ${fmtCzk(mesicneNaCile())} měsíčně. Peníze tečou do prvního, a až je hotový, přelijí se do dalšího. Pořadí změníš šipkami.`, action: btn('Změnit částku', upravCastku) },
+      panel({ title: 'Co je teď na řadě', color: 'teal', note: `Na cíle jde ${fmtCzk(mesicneNaCile())} měsíčně. Nejdřív dostanou cíle s vlastní částkou, zbytek teče do prvního, a až je hotový, přelije se do dalšího. Pořadí změníš šipkami.`, action: btn('Změnit částku', upravCastku) },
         h('div', { class: 'goals-list' }, list.map((x, k) => h('div', { class: 'goal-row' },
           h('div', { class: 'goal-move' }, sipka(x, -1, k === 0), sipka(x, 1, k === list.length - 1)), kartaCile(x))))),
+      panelObalky(m),
       panelNavic(list),
       foto && panelFoceni(m, foto),
     ];
+  }
+
+  /* Obálky z výpisu: kolik v nich je a který cíl plní. */
+  function panelObalky(m) {
+    const obalky = stavObalek(I(), api.obdobiOd()).filter((o) => o.stav || o.mesic);
+    if (!obalky.length) return null;
+    const spor = m.ucty.find((u) => u.druh === 'sporici');
+    const mimo = spor?.zustatek != null ? spor.zustatek - sum(obalky, (o) => o.stav) : 0;
+    const t = tempo(I(), todayIso());
+    const cil = (o) => I().cile.find((c) => c.id === o.cil)?.nazev;
+    const popis = (o) => (o.dane ? 'na daně, do cílů se nepočítá' : cil(o) ? `plní cíl ${cil(o)}` : 'žádný vlastní cíl, dělí se podle pořadí')
+      + (o.mesic ? `, tento měsíc ${o.mesic > 0 ? 'přibylo' : 'ubylo'} ${fmtCzk(Math.abs(o.mesic))}` : '');
+    const radek = (nazev, text, kc, onclick) => h(onclick ? 'button' : 'div', { type: onclick ? 'button' : null, class: 'row', color: 'teal', onclick },
+      icoBox('c-piggy'), h('span', { class: 'row-main' }, h('b', { text: nazev }), h('span', { text })), h('span', { class: 'row-num' }, h('b', { text: fmtCzk(kc) })));
+    return panel({
+      title: 'Obálky na spořicím účtu', color: 'teal',
+      note: `Z výpisů do ${fmtDate(I().sporDo)}. Ťukni na obálku a vyber, který cíl plní.`
+        + (t ? ` Za posledních ${t.dny} dní ${t.mesicne >= 0 ? 'přibývalo' : 'ubývalo'} v průměru ${fmtCzk(Math.abs(t.mesicne))} měsíčně i po odečtení toho, co sis vzal zpátky.` : ''),
+    }, h('div', { class: 'rows' }, obalky.map((o) => radek(o.nazev, popis(o), o.stav, o.dane ? null : () => upravObalku(o))),
+      Math.abs(mimo) >= 1 && radek('Mimo obálky', 'rozdíl proti zůstatku účtu', mimo)));
+  }
+  function upravObalku(o) {
+    form({
+      title: o.nazev, color: 'teal',
+      fields: [
+        { key: 'cil', label: 'Který cíl plní', type: 'volba', options: [['', 'Žádný, dělit podle pořadí'], ...I().cile.filter((c) => ['castka', 'rezerva'].includes(c.typ)).map((c) => [c.id, c.nazev])] },
+        { key: 'stav', label: 'Kolik v ní teď je', type: 'kc', required: true, hint: 'Přepiš jen, když to nesedí s bankou, třeba po přesunu mezi obálkami. Ten ve výpisu není.' },
+      ],
+      values: { cil: o.cil || '', stav: o.stav },
+      onSave: (v) => zmen((i) => {
+        const x = i.obalky.find((y) => y.id === o.id);
+        x.cil = v.cil || null;
+        if (v.stav !== o.stav) Object.assign(x, { zustatek: v.stav, at: todayIso() });
+      }, 'Uloženo'),
+    });
   }
 
   /* O kolik dřív budou cíle hotové, když se bude spořit o něco víc. */

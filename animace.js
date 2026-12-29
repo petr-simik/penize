@@ -7,7 +7,7 @@
    Do vykreslování nezasahuje, bez něj aplikace funguje stejně.
    Kdo má v systému vypnuté animace, neuvidí žádné.
    ============================================================ */
-import { tvarZnaku } from './ui.js?v=my1v55gi';
+import { tvarZnaku } from './ui.js?v=my8k46ph';
 
 const klid = matchMedia('(prefers-reduced-motion: reduce)');
 const LEHCE = 'cubic-bezier(0.16, 1, 0.3, 1)';

@@ -3,6 +3,8 @@
    peníze ubývají, rychlý zápis útraty a přesun mezi balíčky.
    Nic nekreslí, dá se zkoušet bez prohlížeče.
    ============================================================ */
+import { pokryto } from './spolecne.js?v=my8k46ph';
+
 const DEN = 864e5;
 const soucet = (l, f) => l.reduce((s, x) => s + (f(x) || 0), 0);
 const bez = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
@@ -16,12 +18,17 @@ const cena = (it) => (it.actual ?? it.plan ?? 0) + soucet(it.adjust || [], (a) =
 const prislo = (i) => (i.link ? i.actual ?? 0 : i.actual ?? i.plan ?? 0);
 const cekaNaPlatbu = (p) => soucet(p.income, (i) => (i.link ? Math.max(0, (i.plan ?? 0) - (i.actual ?? 0)) : 0));
 
+/* O kolik se utratilo nad plán. Co se u jiné položky ušetřilo, se neodečítá:
+   dokud období běží, může se to ještě utratit. */
+export const nadPlan = (p) => soucet(p.blocks.flatMap((b) => b.items), (it) => Math.max(0, (it.split ? utraceno(it) : it.actual ?? 0) - (it.plan ?? 0)));
+
 /* Balíčky na běžné utrácení. Spoření a podnikání mezi ně nepatří:
    peníze v nich mají svůj účel, i když ještě neodešly. */
 export function balicky(p, { jeStranou = () => false } = {}) {
   return p.blocks.filter((b) => !jeStranou(b)).flatMap((b) => b.items.filter((it) => it.split && !it.link && ((it.plan ?? 0) > 0 || utraceno(it) > 0)).map((it) => {
     const plan = it.plan ?? 0, utr = utraceno(it);
-    return { it, blok: b, plan, utraceno: utr, zbyva: it.closed ? 0 : Math.max(0, plan - utr), pres: Math.max(0, utr - plan) };
+    const hotovo = pokryto(it);   // účet zaplacený za všechny, i když se část vrátí
+    return { it, blok: b, plan, utraceno: utr, hotovo, zbyva: it.closed || hotovo ? 0 : Math.max(0, plan - utr), pres: Math.max(0, utr - plan) };
   }));
 }
 
@@ -32,7 +39,7 @@ export function kUtraceni(p, dnes, opt = {}) {
   const volne = new Set(bal.map((b) => b.it));
   const prijmy = soucet(p.income, prislo);
   const pevne = soucet(p.blocks.flatMap((b) => b.items).filter((it) => !volne.has(it)),
-    (it) => (it.split ? (it.closed ? utraceno(it) : Math.max(it.plan ?? 0, utraceno(it))) : cena(it)));
+    (it) => (it.split ? (it.closed || pokryto(it) ? utraceno(it) : Math.max(it.plan ?? 0, utraceno(it))) : cena(it)));
   const zBalicku = soucet(bal, (b) => b.utraceno);
   const vBalickach = soucet(bal, (b) => b.zbyva);
   const celkem = prijmy - pevne - zBalicku;
@@ -52,7 +59,7 @@ export function prubeh(p, dnes, { termin = () => null } = {}) {
   for (const it of p.blocks.flatMap((b) => b.items)) {
     if (it.split) {
       for (const s of it.spends || []) minus[den(s.date)] += s.amount || 0;
-      if (!it.closed) rozlozit += Math.max(0, (it.plan ?? 0) - utraceno(it));
+      if (!it.closed && !pokryto(it)) rozlozit += Math.max(0, (it.plan ?? 0) - utraceno(it));
     } else if (it.paid) minus[den(it.paidAt)] += cena(it);
     else {
       const t = termin(it, p);

@@ -3,8 +3,8 @@
    co teď udělat a kam to celé míří. Nic si nepočítá sama,
    skládá to, co ví Měsíc, Podnikání a Investice.
    ============================================================ */
-import * as vyp from './vypocty.js?v=my1v55gi';
-import { h, ico, icoBox, pct, cislo, tile, tecky, veta, vlna, prstenec, panel, seg, btn, openForm, timeChart, legend } from './ui.js?v=my1v55gi';
+import * as vyp from './vypocty.js?v=my8k46ph';
+import { h, ico, icoBox, pct, cislo, tile, tecky, veta, vlna, prstenec, panel, seg, btn, openForm, timeChart, legend } from './ui.js?v=my8k46ph';
 
 export function createPrehled(api) {
   const { fmtCzk, fmtDate, parseNum, todayIso, skloneni, toast, snapshot, undo } = api;
@@ -194,7 +194,7 @@ export function createPrehled(api) {
           h('p', { class: 'rows-title' }, h('span', { text: 'Máš' }), h('b', { text: fmtCzk(m.hodnota + m.hotovost) })),
           m.ucty.map((u) => {
             const dane = m.dane.ucet && u.id === 'u-' + m.dane.ucet && m.dane.odlozeno > 0 ? `z toho ${fmtCzk(m.dane.odlozeno)} na daně` : null;
-            return radek('teal', IK[u.druh] || 'c-wallet', u.nazev, dane || (u.auto ? 'načítá se samo' : u.at ? `zapsáno ${fmtDate(u.at)}` : 'zatím prázdné'), fmtCzk(u.zustatek || 0), u.auto ? () => { inv().open('portfolio'); api.goto('investice'); } : () => inv().upravUcet(u), u.zustatek == null);
+            return radek('teal', IK[u.druh] || 'c-wallet', u.nazev, dane || (u.auto ? 'načítá se samo' : u.dopocet ? `dopočítáno z výpisu do ${fmtDate(u.dopocet)}` : u.at ? `zapsáno ${fmtDate(u.at)}` : 'zatím prázdné'), fmtCzk(u.zustatek || 0), u.auto ? () => { inv().open('portfolio'); api.goto('investice'); } : () => inv().upravUcet(u), u.zustatek == null);
           }),
           radek('blue', 'c-chart', 'Investice', m.drzim.length ? `${m.drzim.length} ${skloneni(m.drzim.length, 'položka', 'položky', 'položek')}` : 'zatím prázdné', fmtCzk(m.hodnota), () => { inv().open('portfolio'); api.goto('investice'); }),
           btn('Přidat účet', () => inv().upravUcet(null), { icon: 'i-plus' })),

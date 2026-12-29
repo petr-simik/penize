@@ -9,10 +9,10 @@
    Řádky v měsíci mají pevná id odvozená od záznamu (bi-, br-, bm-, b-),
    takže je dvě zařízení nezaloží dvakrát.
    ============================================================ */
-import * as dane from './dane.js?v=my1v55gi';
-import { veta, vlna, tecky, sloupce, posuvnik } from './ui.js?v=my1v55gi';
-import { createDocs, zip, isImage } from './doklady.js?v=my1v55gi';
-import * as fa from './faktury.js?v=my1v55gi';
+import * as dane from './dane.js?v=my8k46ph';
+import { veta, vlna, tecky, sloupce, posuvnik } from './ui.js?v=my8k46ph';
+import { createDocs, zip, isImage } from './doklady.js?v=my8k46ph';
+import * as fa from './faktury.js?v=my8k46ph';
 
 export const KAT_PRIJMY = [
   ['foceni', 'Focení', 'c-camera'],
@@ -823,12 +823,16 @@ export function createBusiness(api) {
       ));
   }
 
+  // Faktura vystavená v aplikaci je sama dokladem, soubor k ní být nemusí.
+  const fakturaK = (e) => (e.invoiceId && B().invoices.find((f) => f.id === e.invoiceId)) || null;
+  const bezDokladu = (e) => !(e.files || []).length && !fakturaK(e);
+
   function renderAttention(Y) {
     const b = B();
     const items = [];
     const drafts = b.expenses.filter((e) => e.draft);
     if (drafts.length) items.push([`${drafts.length} ${skloneni(drafts.length, 'účtenka čeká', 'účtenky čekají', 'účtenek čeká')} na doplnění částky`, () => goDenik('doplnit')]);
-    const noDoc = [...Y.inc, ...Y.exp].filter((e) => !(e.files || []).length);
+    const noDoc = [...Y.inc, ...Y.exp].filter(bezDokladu);
     if (noDoc.length) items.push([`${noDoc.length} ${skloneni(noDoc.length, 'záznam nemá', 'záznamy nemají', 'záznamů nemá')} doklad`, () => goDenik('bezdokladu')]);
     const overdue = b.income.filter((e) => !e.date && e.due && e.due < todayIso());
     if (overdue.length) items.push([`${overdue.length} ${skloneni(overdue.length, 'faktura je', 'faktury jsou', 'faktur je')} po splatnosti`, () => goDenik('ceka')]);
@@ -983,7 +987,7 @@ export function createBusiness(api) {
       ...b.income.filter((e) => entryYear(e) === Y.y || !e.date),
       ...b.expenses.filter((e) => entryYear(e) === Y.y || e.draft),
     ];
-    const noDoc = (e) => !(e.files || []).length;
+    const noDoc = bezDokladu;
     const counts = {
       vse: list.length,
       prijmy: list.filter(isIncome).length,
@@ -1045,6 +1049,7 @@ export function createBusiness(api) {
 
     const doc = nFiles
       ? h('span', { class: 'j-doc', title: `${nFiles} ${skloneni(nFiles, 'doklad', 'doklady', 'dokladů')}` }, ico('i-clip'), nFiles > 1 ? String(nFiles) : null)
+      : !bezDokladu(e) ? h('span', { class: 'j-doc', title: `Faktura ${e.invoiceNo} vystavená v aplikaci` }, ico('i-file'))
       : h('span', { class: 'j-doc is-missing', title: 'Chybí doklad' }, 'bez dokladu');
 
     const main = h('button', { type: 'button', class: 'j-main', onclick: () => openEntry(e), 'aria-label': `${titleOf(e)}, ${inc ? 'příjem' : 'výdaj'} ${fmtCzk(e.amount || 0)}. Upravit.` },
@@ -2035,11 +2040,13 @@ export function createBusiness(api) {
     .sort((a, z) => (a.no || '').localeCompare(z.no || ''));
 
   function docNames(e) {
-    return (e.files || []).map((m, i) => {
+    const f = fakturaK(e);
+    const vlastni = f ? [{ faktura: f, name: `${[e.no, e.date || e.issued, 'faktura', f.no].filter(Boolean).join(' ')}.html` }] : [];
+    return [...vlastni, ...(e.files || []).map((m, i) => {
       const ext = (m.path.split('.').pop() || 'bin').toLowerCase();
       const base = [e.no, e.date || e.issued, safeName(counterparty(e) || e.label)].filter(Boolean).join(' ');
       return { meta: m, name: `${base}${e.files.length > 1 ? ` (${i + 1})` : ''}.${ext}` };
-    });
+    })];
   }
 
   function csvFor(y) {
@@ -2148,7 +2155,8 @@ ${missing.length ? `<p class="warn">Tyhle doklady se nepodařilo přibalit (nejs
     const files = [];
     const missing = [];
     for (const e of entries) {
-      for (const { meta, name } of docNames(e)) {
+      for (const { meta, name, faktura } of docNames(e)) {
+        if (faktura) { files.push({ name: `doklady/${name}`, data: fa.html(faktura, { dodavatel: faktura.dodavatel || dodavatel() }) }); continue; }
         const blob = await docs.blobOf(meta);
         if (blob) files.push({ name: `doklady/${name}`, data: blob });
         else missing.push(name);

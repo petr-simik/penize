@@ -6,13 +6,16 @@
 
    data.vypisy = {
      od        odkdy se platby berou, starší se nechávají být
-     zapsane   [{ id platby, den, davka, co, ref }]  co už je vyřízené
+     zapsane   [{ id platby, den, davka, co, ref, ceka? }]  co už je vyřízené,
+               ceka = částka v době zápisu, dokud ji banka nezaúčtovala
      pravidla  [{ id klíč obchodníka nebo účtu, cil }]
      davky     [{ id, at, n, kc, zpet }]  jednotlivá načtení, jdou vrátit
    }
    Všechno, co zápis založí, má id odvozené od čísla platby. Když stejný
    soubor nahraje počítač i telefon, po sloučení je platba jen jednou.
    ============================================================ */
+import { srovnejSpolecne, coVyrovna, vyrovnejPlatbou, zrusVyrovnani } from './spolecne.js?v=my8k46ph';
+
 
 export class VypisError extends Error {}
 
@@ -101,10 +104,16 @@ function klicObchodu(nazev) {
 
 const den212 = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Prague', year: 'numeric', month: '2-digit', day: '2-digit' });
 
-/* Pohyb: { id, zdroj, den, kc (minus = odešlo), kdo, klic, typ, vs, text, ucet, ceka, info } */
+/* Pohyb: { id, driv, zdroj, den, kc (minus = odešlo), kdo, klic, typ, vs, text, ucet, ceka, hned, info }
+   Platba kartou má v Air Bank jiné referenční číslo, než ji banka zaúčtuje, a jiné potom.
+   Stejný zůstává čas zadání na vteřinu (ověřeno na dvou výpisech 27. 12. 2026), proto je
+   číslo platby z něj a `driv` je to referenční, pod kterým jsou zapsané starší platby. */
 function ctiAirBank(text) {
   const odkud = 'z Air Bank';
   const t = tabulka(text, ';', ['Datum provedení', 'Směr úhrady', 'Typ úhrady', 'Měna účtu', 'Částka v měně účtu', 'Název protistrany', 'Číslo účtu protistrany', 'Referenční číslo', 'Zaúčtováno'], odkud);
+  const casy = new Map();
+  const zadano = (r) => (/^platba kartou$/i.test(r('Typ úhrady')) && r('Směr úhrady') === 'Odchozí' && r('Datum a čas zadání').match(/^\d{1,2}[/.]\s?\d{1,2}[/.]\s?\d{4} \d{1,2}:\d{2}:\d{2}$/) ? r('Datum a čas zadání').split(/\D+/).map((x) => x.padStart(2, '0')).join('') : '');
+  for (const r of t.radky) { const c = zadano(r); if (c) casy.set(c, (casy.get(c) || 0) + 1); }
   return t.radky.map((r, i) => {
     const m = r('Datum provedení').match(/^(\d{1,2})[/.]\s?(\d{1,2})[/.]\s?(\d{4})/);
     if (!m || !r('Referenční číslo')) throw new VypisError(`Ve výpisu ${odkud} nejde přečíst řádek ${i + 2}.`);
@@ -114,11 +123,14 @@ function ctiAirBank(text) {
     const typ = r('Typ úhrady'), ucet = r('Číslo účtu protistrany').replace(/\s/g, '');
     const karta = /kartou|vrácení peněz/i.test(typ);
     const kdo = jmeno(r('Název protistrany') || (karta && r('Obchodní místo')) || typ);
+    const popis = bez([kdo, r('Název účtu protistrany'), r('Obchodní místo'), r('Poznámka pro mne'), r('Zpráva pro příjemce'), r('Poznámka k úhradě'), r('Pojmenování příkazu')].join(' '));
+    // Dvě platby ve stejné vteřině by se podle času nerozeznaly, ty zůstanou u referenčního čísla.
+    const cas = zadano(r), hned = !!cas && casy.get(cas) === 1, driv = 'air-' + r('Referenční číslo');
     return {
-      id: 'air-' + r('Referenční číslo'), zdroj: 'air', den: `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`, kc, kdo, typ,
-      klic: karta ? klicObchodu(kdo) : ucet ? `u:${kc < 0 ? 'z' : 'do'}:${otisk(ucet)}` : `t:${bez(typ)}`,
-      ucet: ucet ? otisk(ucet) : '', vs: r('Variabilní symbol').replace(/^0+/, ''), ceka: r('Zaúčtováno') !== 'Ano',
-      text: bez([kdo, r('Název účtu protistrany'), r('Obchodní místo'), r('Poznámka pro mne'), r('Zpráva pro příjemce'), r('Poznámka k úhradě'), r('Pojmenování příkazu')].join(' ')),
+      id: hned ? 'air-k' + cas : driv, driv, hned, zdroj: 'air', den: `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`, kc, kdo, typ,
+      klic: karta ? klicObchodu(kdo) : ucet ? `u:${kc < 0 ? 'z' : 'do'}:${otisk(ucet)}` : `t:${bez(typ)}${/rozlozeni platby/.test(popis) && /splatk/.test(bez(typ)) ? ' rozlozeni' : ''}`,
+      ucet: ucet ? otisk(ucet) : '', obalka: r('Cílová obálka') || r('Zdrojová obálka'), vs: r('Variabilní symbol').replace(/^0+/, ''), ceka: r('Zaúčtováno') !== 'Ano',
+      text: popis,
     };
   });
 }
@@ -206,6 +218,9 @@ function odhad(data, r, prijem) {
   for (const p of kde) {
     const vsechny = prijem ? p.income.filter((it) => !it.link).map((it) => ({ p, it })) : polozkyObdobi(p).filter((x) => !x.it.link);
     const cil = (x) => (prijem ? { t: 'prijem', l: x.it.label.trim() } : { t: 'polozka', b: x.b.name, l: x.it.label.trim() });
+    const rozlozena = r.klic.endsWith(' rozlozeni') && vsechny.find((x) => /rozloz/.test(bez(x.it.label)));   // splátka karty, ne půjčky na auto
+    if (rozlozena) return cil(rozlozena);
+    if (r.klic.endsWith(' rozlozeni')) continue;
     const druh = /^odměn/i.test(r.typ) ? 'cashback' : retezec(r.text.replace(/[^a-z0-9]+/g, ' '))?.[2];
     const podleDruhu = DRUHY[druh] && vsechny.filter((x) => DRUHY[druh].test(bez(x.it.label)));
     if (podleDruhu?.length) return cil(podleDruhu[0]);
@@ -269,8 +284,26 @@ function rucniZapisy(data, hotoveRef) {
 
 const bliz = (r, z, kcMax, dniMax) => Math.abs(Math.abs(r.kc) - z.kc) <= kcMax + 1e-9 && Math.abs(dnu(r.den, z.den)) <= dniMax;
 
+/* Ručně se píše 1 600 místo 1 597,60. Uznávám jen zaokrouhlení nahoru na desítky,
+   nejvýš o 5 Kč, do jednoho dne a u částek od stovky. */
+const zaokrouhleno = (r, z) => z.druh === 'utrata' && z.kc >= 100 && z.kc % 10 === 0 && z.kc > Math.abs(r.kc) && bliz(r, z, 5, 1);
+
+function najdiUtratu(data, ref) {
+  for (const p of data.periods) for (const { it } of polozkyObdobi(p)) {
+    const s = it.split && (it.spends || []).find((x) => x.id === ref);
+    if (s) return { p, it, s };
+  }
+  return null;
+}
+/* Sám opravím jen útratu, kterou zapsal výpis a člověk ji od té doby nezměnil. */
+function lzeOpravit(data, z) {
+  const u = z.co === 'utrata' && najdiUtratu(data, z.ref);
+  return !!u && !u.s.sharedId && Math.abs(u.s.amount + z.ceka) < 0.005;
+}
+
 /* Hlavní krok. Nic nemění, jen navrhne.
-   Vrací { skupiny, ceka, stare, zname, kontrola, rucni }.
+   Vrací { skupiny, ceka, stare, zname, kontrola, rucni, opravy, zmizele }.
+   opravy = banka zaúčtovala jinou částku, zmizele = zapsaná platba už ve výpisu není.
    Skupina = jeden obchodník nebo účet: { klic, kdo, prijem, cil, jak, duvod, radky }.
    Řádek má navíc: par (ruční zápis), faktura, varovani, vybrano. */
 export function priprav({ pohyby, data, od }) {
@@ -282,12 +315,20 @@ export function priprav({ pohyby, data, od }) {
   const lide = (data.shared?.people || []).filter((x) => !x.me).map((x) => bez(x.name).trim()).filter((x) => x.length > 2);
 
   const unikatni = [...new Map(pohyby.map((r) => [r.id, { ...r }])).values()];
-  const zname = unikatni.filter((r) => hotove.has(r.id));
-  const zbytek = unikatni.filter((r) => !hotove.has(r.id));
+  const zaznam = (r) => hotove.get(r.id) || hotove.get(r.driv);
+  const zname = unikatni.filter(zaznam);
+  const zbytek = unikatni.filter((r) => !zaznam(r));
   const stare = zbytek.filter((r) => od && r.den < od);
   const nove = zbytek.filter((r) => !(od && r.den < od));
-  const ceka = nove.filter((r) => r.ceka);
-  const resit = nove.filter((r) => !r.ceka);
+  const ceka = nove.filter((r) => r.ceka && !r.hned);
+  const resit = nove.filter((r) => !r.ceka || r.hned);
+
+  // Platby zapsané dřív, než je banka zaúčtovala.
+  const opravy = zname.filter((r) => !r.ceka).map((r) => ({ r, z: zaznam(r) })).filter(({ r, z }) => z.ceka !== undefined && Math.abs(z.ceka - r.kc) > 0.004)
+    .map(({ r, z }) => ({ id: z.id, kdo: r.kdo, den: r.den, z: z.ceka, na: r.kc, sam: lzeOpravit(data, z) }));
+  const dnyAir = unikatni.filter((r) => r.zdroj === 'air').map((r) => r.den).sort(), vSouboru = new Set(zname.map((r) => zaznam(r).id));
+  const zmizele = v.zapsane.filter((z) => z.ceka !== undefined && !vSouboru.has(z.id) && dnyAir[0] < z.den && z.den < dnyAir[dnyAir.length - 1])
+    .map((z) => ({ id: z.id, den: z.den, kc: z.ceka, kdo: najdiUtratu(data, z.ref)?.s.kde || '' }));
 
   const auto = (r) => {
     if (r.zdroj === 't212') return r.druh === 'karta' ? null : r.druh;
@@ -326,7 +367,7 @@ export function priprav({ pohyby, data, od }) {
     for (const r of s.radky) {
       if (r.kc >= 0) continue;
       for (const z of rucni) {
-        if (!bliz(r, z, 1, z.druh === 'platba' ? 4 : 3)) continue;
+        if (!bliz(r, z, 1, z.druh === 'platba' ? 4 : 3) && !zaokrouhleno(r, z)) continue;
         // Převod na vlastní účet smí patřit jen ke spoření.
         if (moje) { const p = data.periods.find((x) => x.id === z.p); if (!jeSporeni(p.blocks.find((b) => b.name === z.blok))) continue; }
         const sediLabel = s.cil?.t === 'polozka' && stejne(s.cil.l, z.label);
@@ -357,7 +398,7 @@ export function priprav({ pohyby, data, od }) {
     const prijmy = (firma.income || []).filter((e) => e.amount > 0 && !String(e.id).startsWith('vi-') && !hotoveRef.has(e.id));
     const vzate = new Set();
     for (const s of skupiny.values()) {
-      if (!s.prijem || ['prevod', 'preskoc'].includes(s.cil?.t)) continue;
+      if (!s.prijem || ['prevod', 'preskoc', 'vraceni'].includes(s.cil?.t)) continue;
       for (const r of s.radky) {
         const cislo = (e) => String(e.invoiceNo || '').replace(/\D/g, '').replace(/^0+/, '');
         const volny = (e) => !vzate.has(e.id) && Math.abs(e.amount - r.kc) <= 1;
@@ -383,7 +424,7 @@ export function priprav({ pohyby, data, od }) {
     else if (!s.cil && s.prijem && firma?.settings?.start && r.ucet && r.den >= firma.settings.start) { s.cil = null; s.tip = 'biz'; }
   }
 
-  const stav = { skupiny: [...skupiny.values()], ceka, stare, zname, rucni: volne };
+  const stav = { skupiny: [...skupiny.values()], ceka, stare, zname, rucni: volne, opravy, zmizele };
   for (const s of stav.skupiny) prepocti(data, stav, s);
   stav.kontrola = kontrola(unikatni, stav);
   return stav;
@@ -391,6 +432,9 @@ export function priprav({ pohyby, data, od }) {
 
 /* Znovu projde řádky skupiny, třeba když člověk vybere jiný cíl. */
 export function prepocti(data, stav, s) {
+  // Dvě platby od jednoho člověka nesmí vyrovnat stejný nákup. Berou se od nejstarší.
+  s.vzate = new Set();
+  if (s.cil?.t === 'vraceni') s.radky.sort((a, b) => a.den.localeCompare(b.den));
   for (const r of s.radky) {
     r.varovani = null;
     r.krok = rozhodni(data, s, r);
@@ -399,6 +443,8 @@ export function prepocti(data, stav, s) {
     if (!r.krok) continue;
     if (r.krok.o === 'par' && !r.par.jiste && s.jak !== 'clovek') { r.vybrano = false; r.varovani = 'Možná je to jiná platba za stejnou částku.'; }
     if (s.jak === 'castka' && r.krok.o !== 'par') r.varovani = 'Odhad jen podle částky. Zaškrtni, jestli sedí.';
+    if (r.krok.o === 'vraceni' && r.krok.navic > 1) { r.vybrano = false; r.varovani = `Přišlo o ${kcText(r.krok.navic)} víc, než dluží. Přebytek se nikam nezapíše.`; }
+    if (r.krok.o === 'vraceni' && r.krok.rozdil > r.kc / 2) { r.vybrano = false; r.varovani = 'Přišlo o dost míň, než dluží. Když zaškrtneš, nákup se uzavře a zbytek zůstane tobě.'; }
     if (r.krok.o === 'faktura' && !r.faktura.jiste) { r.vybrano = false; r.varovani = 'Částka sedí na nezaplacenou fakturu. Potvrď, že je to ona.'; }
     if (r.krok.o === 'platba' && r.krok.jina) r.varovani = r.krok.jina === 'den' ? 'Položka je odškrtnutá v jiný den. Zkontroluj, že je to ona.' : 'Částka se od plánu dost liší.';
     if (r.krok.o === 'platba' && r.krok.jina && s.jak !== 'clovek') r.vybrano = false;
@@ -411,11 +457,31 @@ export function prepocti(data, stav, s) {
   return s;
 }
 
+const kcText = (n) => n.toLocaleString('cs-CZ', { maximumFractionDigits: 2 }) + ' Kč';
+/* Peníze za společný nákup: vyrovnají, co člověk dluží. Není to příjem. */
+function rozhodniVraceni(data, s, r) {
+  const kdo = data.shared?.people.find((x) => x.id === s.cil.b);
+  if (!kdo) return { chyba: 'Tenhle člověk už ve Společných není.' };
+  if (r.kc <= 0) return { chyba: 'Vyrovnat dluh může jen příchozí platba.' };
+  const co = coVyrovna(data, kdo.id, r.kc, { popis: s.cil.l, den: r.den, bez: s.vzate });
+  if (co.nakupy.length) {
+    co.nakupy.forEach((e) => s.vzate.add(e.id));
+    return { o: 'vraceni', pid: kdo.id, kdo: kdo.name, nakupy: co.nakupy.map((e) => e.id), popis: co.nakupy.map((e) => e.label).join(', '), rozdil: co.rozdil, navic: co.navic };
+  }
+  // Odškrtnuté ručně dřív, než platba došla přes výpis: jen si ji poznamenám.
+  const hotove = new Set(vypisyDat(data).zapsane.map((z) => z.ref));
+  const rucne = (data.shared.entries || []).filter((e) => e.settled?.[kdo.id] === 'ruka' && !s.vzate.has(e.id) && !hotove.has(`${e.id}:${kdo.id}`) && e.date <= r.den && dnu(e.date, r.den) >= -45
+    && (!s.cil.l || stejne(e.label, s.cil.l)) && Math.abs((e.shares[kdo.id] || 0) - r.kc) <= r.kc / 2).sort((a, b) => b.date.localeCompare(a.date))[0];
+  if (rucne) { s.vzate.add(rucne.id); return { o: 'vraceno', kdo: kdo.name, popis: rucne.label, ref: `${rucne.id}:${kdo.id}` }; }
+  return { chyba: `${kdo.name} ti teď za tohle nic nedluží. Nezapisuju to, zeptám se příště.` };
+}
+
 function rozhodni(data, s, r) {
   if (r.par && !r.jinak) return { o: 'par' };
   if (r.faktura && !r.jinak) return { o: 'faktura' };
   const c = s.cil;
   if (!c || c.t === 'preskoc' || c.t === 'prevod') return null;
+  if (c.t === 'vraceni') return rozhodniVraceni(data, s, r);
   const obdobi = obdobiPlatby(data, r.den);
   const ted = obdobiDne(data, r.den);
   if (c.t === 'biz') {
@@ -457,7 +523,7 @@ function rozhodni(data, s, r) {
 export function kontrola(pohyby, stav) {
   const soucet = (l) => hal(l.reduce((s, r) => s + r.kc, 0));
   const casti = { zapsat: [], parovat: [], nerozhodnuto: [], nezapisuje: [], ceka: stav.ceka, stare: stav.stare, zname: stav.zname };
-  for (const s of stav.skupiny) for (const r of s.radky) casti[r.vybrano ? (r.krok.o === 'par' || (r.krok.o === 'faktura' && r.faktura.zaplacena) ? 'parovat' : 'zapsat') : !r.krok && s.cil ? 'nezapisuje' : 'nerozhodnuto'].push(r);
+  for (const s of stav.skupiny) for (const r of s.radky) casti[r.vybrano ? (['par', 'vraceno'].includes(r.krok.o) || (r.krok.o === 'faktura' && r.faktura.zaplacena) ? 'parovat' : 'zapsat') : !r.krok && s.cil ? 'nezapisuje' : 'nerozhodnuto'].push(r);
   const out = Object.fromEntries(Object.entries(casti).map(([k, l]) => [k, { n: l.length, kc: soucet(l) }]));
   const n = Object.values(out).reduce((s, x) => s + x.n, 0), kc = hal(Object.values(out).reduce((s, x) => s + x.kc, 0));
   return { ...out, n, kc, sedi: n === pohyby.length && Math.abs(kc - soucet(pohyby)) < 0.005 };
@@ -489,7 +555,7 @@ export function zapis(data, stav, { davka, at, od, podily, kategorie = () => 'fo
   const zpet = [];
   const uz = new Set(v.zapsane.map((z) => z.id));
   let n = 0, kc = 0;
-  const hotovo = (r, co, ref) => { v.zapsane.push({ id: r.id, den: r.den, davka, co, ...(ref ? { ref } : {}) }); uz.add(r.id); n++; kc = hal(kc + r.kc); };
+  const hotovo = (r, co, ref) => { v.zapsane.push({ id: r.id, den: r.den, davka, co, ...(ref ? { ref } : {}), ...(r.ceka ? { ceka: r.kc } : {}) }); uz.add(r.id); n++; kc = hal(kc + r.kc); };
   // Změna polí u existující položky: pamatuju si stav před i po, ať vrácení nepřepíše pozdější ruční úpravu.
   const zmen = (kde, o, pole, fn) => {
     const pred = vyber(o, pole);
@@ -519,6 +585,15 @@ export function zapis(data, stav, { davka, at, od, podily, kategorie = () => 'fo
         const e = data.business.income.find((x) => x.id === r.faktura.id);
         if (e && !e.date) zmen({ biz: e.id }, e, ['date', 'method'], () => { e.date = r.den; e.method = 'ucet'; });
         hotovo(r, 'faktura', r.faktura.id);
+      } else if (k.o === 'vraceno') {
+        hotovo(r, 'vraceni', k.ref);
+      } else if (k.o === 'vraceni') {
+        const nakupy = k.nakupy.map((id) => data.shared.entries.find((e) => e.id === id)).filter((e) => e && !e.settled?.[k.pid]);
+        if (nakupy.length !== k.nakupy.length) continue;   // mezitím vyrovnané jinak
+        const id = 'vz-' + r.id;
+        vyrovnejPlatbou(data, { id, den: r.den, pid: k.pid, kc: abs, nakupy, rozdil: k.rozdil });
+        zpet.push({ o: 'vraceni', id });
+        hotovo(r, 'vraceni', id);
       } else if (k.o === 'biz') {
         const id = 'vi-' + r.id;
         if (!data.business.income.some((x) => x.id === id)) {
@@ -599,6 +674,16 @@ export function zapis(data, stav, { davka, at, od, podily, kategorie = () => 'fo
     } else if (s.odvozeno && s.jak === 'pravidlo' && s.radky.some((r) => r.vybrano && r.krok && !r.krok.chyba && !['par', 'faktura'].includes(r.krok.o))) uloz(s.klic, { id: s.klic, cil: s.cil });
   }
 
+  for (const o of stav.opravy || []) {
+    const z = v.zapsane.find((x) => x.id === o.id);
+    if (!z || z.ceka === undefined) continue;
+    const u = lzeOpravit(data, z) && najdiUtratu(data, z.ref);
+    zpet.push({ o: 'oprava', id: z.id, pred: z.ceka, po: o.na, s: u ? z.ref : null });
+    if (u) { u.s.amount = hal(-o.na); srovnej(u.it); }
+    z.ceka = o.na;
+  }
+
+  srovnejSpolecne(data);
   if (od && v.od !== od) { zpet.push({ o: 'od', pred: v.od }); v.od = od; }
   v.davky.push({ id: davka, at, n, kc, zpet, platby: v.zapsane.filter((z) => z.davka === davka).map((z) => z.id) });
   // Návod na vrácení držím u posledních pěti načtení, starší už jen jako záznam.
@@ -625,6 +710,12 @@ export function vratPosledni(data) {
   const nechano = [];
   for (const k of [...d.zpet].reverse()) {
     if (k.o === 'od') v.od = k.pred;
+    else if (k.o === 'vraceni') { if (data.shared.settlements.some((x) => x.id === k.id)) zrusVyrovnani(data, k.id); }
+    else if (k.o === 'oprava') {
+      const z = v.zapsane.find((x) => x.id === k.id), u = k.s && najdiUtratu(data, k.s);
+      if (z) z.ceka = k.pred;
+      if (u && Math.abs(u.s.amount + k.po) < 0.005) { u.s.amount = hal(-k.pred); srovnej(u.it); } else if (u) nechano.push(u.s.kde || u.it.label);
+    }
     else if (k.o === 'pravidlo') {
       v.pravidla = k.pred ? v.pravidla.map((x) => (x.id === k.id ? k.pred : x)) : v.pravidla.filter((x) => x.id !== k.id);
     } else if (k.o === 'biz') {
@@ -663,6 +754,7 @@ export function vratPosledni(data) {
   v.zapsane = v.zapsane.filter((z) => z.davka !== d.id && !platby.has(z.id));
   v.davky = v.davky.filter((x) => x !== d);
   data.vypisy = v;
+  srovnejSpolecne(data);
   return { n: d.n, nechano };
 }
 

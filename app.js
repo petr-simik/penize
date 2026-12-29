@@ -1,15 +1,16 @@
 /* ============================================================
    Přehled příjmů a výdajů - logika aplikace
    ============================================================ */
-import { createBusiness } from './podnikani.js?v=my1v55gi';
-import { createInvest } from './investice.js?v=my1v55gi';
-import { createPrehled } from './prehled.js?v=my1v55gi';
-import { createPohyby } from './pohyby.js?v=my1v55gi';
-import { kUtraceni, balicky, prubeh, ctiUtratu, najdiBalicek, klicPopisu, presun } from './mesic.js?v=my1v55gi';
-import { ozivStranku, odejdi } from './animace.js?v=my1v55gi';
-import { h, icoBox, tecky, veta, prstenec, sloupce, posuvnik, panel, bar as ukazatel, btn as tlacitko, openForm, timeChart } from './ui.js?v=my1v55gi';
-import { WIDGET_SOUBOR, UCEL_WIDGET, novyKlicWidgetu, klicWidgetu, kodWidgetu, obsahWidgetu } from './widget.js?v=my1v55gi';
-import { klicZHesla, zasifruj, rozsifruj, jeObalka, ulozKlic, nactiKlic, zapomenKlic, SifraError, MIN_HESLO } from './sifra.js?v=my1v55gi';
+import { createBusiness } from './podnikani.js?v=my8k46ph';
+import { createInvest } from './investice.js?v=my8k46ph';
+import { createPrehled } from './prehled.js?v=my8k46ph';
+import { createPohyby } from './pohyby.js?v=my8k46ph';
+import { kUtraceni, nadPlan, balicky, prubeh, ctiUtratu, najdiBalicek, klicPopisu, presun } from './mesic.js?v=my8k46ph';
+import { srovnejSpolecne, pokryto, zaplacenoCelkem, vratiSe, zrusVyrovnani } from './spolecne.js?v=my8k46ph';
+import { ozivStranku, odejdi } from './animace.js?v=my8k46ph';
+import { h, icoBox, tecky, veta, prstenec, sloupce, posuvnik, panel, bar as ukazatel, btn as tlacitko, openForm, timeChart } from './ui.js?v=my8k46ph';
+import { WIDGET_SOUBOR, UCEL_WIDGET, novyKlicWidgetu, klicWidgetu, kodWidgetu, obsahWidgetu } from './widget.js?v=my8k46ph';
+import { klicZHesla, zasifruj, rozsifruj, jeObalka, ulozKlic, nactiKlic, zapomenKlic, SifraError, MIN_HESLO } from './sifra.js?v=my8k46ph';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -282,6 +283,8 @@ function sumBlock(b, field) {
 function sumExpenses(p, field) {
   return p.blocks.reduce((s, b) => s + sumBlock(b, field), 0);
 }
+// Výdaje, se kterými se dá počítat: plán a k tomu, co se už přečerpalo.
+const vydajeCelkem = (p) => sumExpenses(p, 'plan') + nadPlan(p);
 function hasAnyActual(p) {
   return p.income.some((i) => i.actual != null) || p.blocks.some((b) => b.items.some((i) => i.actual != null));
 }
@@ -326,12 +329,12 @@ function isPayable(it) {
   return !!it.paid || payAmount(it) !== 0;
 }
 function isDone(it) {
-  if (it.split) return !!it.closed || spentOf(it) >= (it.plan ?? 0);
+  if (it.split) return !!it.closed || pokryto(it) || spentOf(it) >= (it.plan ?? 0);
   return !!it.paid;
 }
 // Kolik z položky ještě odejde. Uzavřený balíček už nic.
 function leftOf(it) {
-  if (it.split) return it.closed ? 0 : Math.max(budgetLeft(it), 0);
+  if (it.split) return it.closed || pokryto(it) ? 0 : Math.max(budgetLeft(it), 0);
   return it.paid ? 0 : payAmount(it);
 }
 
@@ -388,7 +391,7 @@ function dueDate(item, p) {
     const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
     const iso = `${y}-${String(m + 1).padStart(2, '0')}-${String(Math.min(day, last)).padStart(2, '0')}`;
     if (iso >= p.to) return null;
-    if (iso >= p.from) return iso;
+    if (iso >= p.from) return item.auto.do && iso > item.auto.do ? null : iso;   // splátka po poslední platbě už nechodí
   }
   return null;
 }
@@ -489,6 +492,7 @@ function budgetRing(it) {
 function budgetText(it) {
   const left = budgetLeft(it);
   if (left < 0) return `přečerpáno o ${fmtCzk(-left)}`;
+  if (pokryto(it)) return vratiSe(it) ? `zaplaceno, vrátí se ${fmtCzk(vratiSe(it))}` : `zaplaceno, tvoje část ${fmtCzk(spentOf(it))}`;
   if (it.closed) return `uzavřeno · ${fmtCzk(spentOf(it))}`;
   if (left === 0) return 'vyčerpáno';
   return `zbývá ${fmtCzk(left)}`;
@@ -1270,7 +1274,7 @@ function renderTopbar() {
     els.periodRange.textContent = fmtRange(p.from, p.to);
   }
 
-  const bal = sumIncome(p, 'plan') - sumExpenses(p, 'plan');
+  const bal = sumIncome(p, 'plan') - vydajeCelkem(p);
   els.topbarBalance.textContent = fmtCzk(bal);
   els.topbarBalance.classList.toggle('is-down', bal < 0);
 
@@ -1458,14 +1462,14 @@ function renderKartyMesice(p, k) {
           icoBox(iconOf(b.it) || 'c-wallet'),
           h('span', { class: 'balicek-main' },
             h('span', { class: 'balicek-top' }, h('b', { text: b.it.label || 'Balíček' }), h('span', { text: budgetText(b.it) })),
-            ukazatel(b.plan ? b.utraceno / b.plan : 1, `${b.it.label || 'Balíček'}, utraceno`)));
+            ukazatel(b.plan && !b.hotovo ? b.utraceno / b.plan : 1, `${b.it.label || 'Balíček'}, utraceno`)));
         return radek;
       })))));
 
     const volne = k.balicky.filter((b) => b.zbyva > 0);
     if (!minule && k.balicky.length > 1 && volne.length) {
       const z = volne.find((b) => b.it.id === presouvam.z) || [...volne].sort((a, b) => b.zbyva - a.zbyva)[0];
-      const kam = k.balicky.find((b) => b.it.id === presouvam.kam && b !== z) || [...k.balicky].filter((b) => b !== z).sort((a, b) => b.pres - a.pres || a.zbyva - b.zbyva)[0];
+      const kam = k.balicky.find((b) => b.it.id === presouvam.kam && b !== z) || [...k.balicky].filter((b) => b !== z).sort((a, b) => a.hotovo - b.hotovo).sort((a, b) => b.pres - a.pres || a.zbyva - b.zbyva)[0];
       const max = Math.floor(z.zbyva);
       const krok = max >= 1000 ? 50 : max >= 100 ? 10 : 1;
       const strop = Math.max(krok, Math.floor(max / krok) * krok);
@@ -1556,7 +1560,8 @@ function figure(label, value, { hero = false, sub = '', negative = false } = {})
 function renderFigures() {
   const p = period();
   const inPlan = sumIncome(p, 'plan');
-  const outPlan = sumExpenses(p, 'plan');
+  const outPlan = vydajeCelkem(p);
+  const pres = nadPlan(p);
   const bal = inPlan - outPlan;
   const anyActual = showActual() && hasAnyActual(p);
   const inAct = sumIncome(p, 'actual');
@@ -1564,11 +1569,11 @@ function renderFigures() {
 
   els.figures.replaceChildren(
     figure('Příjmy', fmtCzk(inPlan), { sub: anyActual ? `skutečně ${fmtCzk(inAct)}` : '' }),
-    figure('Výdaje', fmtCzk(outPlan), { sub: anyActual ? `skutečně ${fmtCzk(outAct)}` : '' }),
+    figure('Výdaje', fmtCzk(outPlan), { sub: pres >= 1 ? `z toho ${fmtCzk(pres)} nad plán` : anyActual ? `skutečně ${fmtCzk(outAct)}` : '' }),
     figure('Zůstatek', fmtCzk(bal), {
       hero: true,
       negative: bal < 0,
-      sub: anyActual ? `skutečně ${fmtCzk(inAct - outAct)}` : '',
+      sub: pres >= 1 ? 'co zbyde z příjmů období, ne stav účtu' : anyActual ? `skutečně ${fmtCzk(inAct - outAct)}` : '',
     }),
     figure('Utraceno z příjmů', inPlan ? Math.round((outPlan / inPlan) * 100) + ' %' : '-', {
       sub: anyActual && inAct ? `skutečně ${Math.round((outAct / inAct) * 100)} %` : '',
@@ -1581,8 +1586,8 @@ function renderFigures() {
   els.meterCap.textContent = !inPlan
     ? 'Doplň příjmy a uvidíš, kolik z nich plán spotřebuje.'
     : pct > 100
-      ? `Plán je o ${fmtCzk(outPlan - inPlan)} nad příjmy.`
-      : `Plán spotřebuje ${Math.round(pct)} % příjmů, zbyde ${fmtCzk(inPlan - outPlan)}.`;
+      ? `${pres >= 1 ? 'Výdaje jsou' : 'Plán je'} o ${fmtCzk(outPlan - inPlan)} nad příjmy.`
+      : `${pres >= 1 ? 'Výdaje spotřebují' : 'Plán spotřebuje'} ${Math.round(pct)} % příjmů, zbyde ${fmtCzk(inPlan - outPlan)}.`;
 }
 
 /* ------------------------------------------------------------
@@ -2045,7 +2050,7 @@ function renderSpendPop() {
   meter.className = 'meter spend-meter';
   const fill = document.createElement('div');
   fill.className = 'meter-fill' + (left < 0 ? ' is-over' : '');
-  fill.style.width = (plan > 0 ? Math.min(spent / plan, 1) * 100 : spent > 0 ? 100 : 0) + '%';
+  fill.style.width = (pokryto(it) ? 100 : plan > 0 ? Math.min(spent / plan, 1) * 100 : spent > 0 ? 100 : 0) + '%';
   meter.append(fill);
 
   const nums = document.createElement('dl');
@@ -2062,6 +2067,7 @@ function renderSpendPop() {
     pair('Utraceno', fmtCzk(spent)),
     left < 0
       ? pair('Přečerpáno', fmtCzk(-left), 'is-over')
+      : pokryto(it) ? pair(vratiSe(it) ? 'Ostatní ti vrátí' : 'Vyrovnáno, zaplaceno celkem', fmtCzk(vratiSe(it) || zaplacenoCelkem(it)), 'is-main')
       : pair(it.closed ? 'Uzavřeno, nevyčerpáno' : 'Zbývá', fmtCzk(left), 'is-main'),
   );
 
@@ -2081,7 +2087,7 @@ function renderSpendPop() {
   add.innerHTML = '<svg class="ico" aria-hidden="true"><use href="#i-plus"></use></svg> Zapsat';
   form.append(input, add);
 
-  // Společný nákup: zapíše se celý do Společných, sem jen můj podíl.
+  // Společný nákup: zapíše se do Společných a sem celá částka, dokud ji ostatní nevrátí.
   // Volba se pamatuje u položky - Potraviny bývají společné pořád.
   ensureShared();
   const shareBox = document.createElement('div');
@@ -2106,7 +2112,7 @@ function renderSpendPop() {
     const ids = people().map((x) => x.id).filter((id) => shareIds.has(id));
     const mine = equalShares(total, ids, meId())[meId()] || 0;
     shareHint.textContent = total
-      ? `Sem se zapíše tvůj podíl ${fmtCzk(mine)}, od ostatních vybereš ${fmtCzk(total - mine)}.`
+      ? `Zapíše se celých ${fmtCzk(total)}. Až ti ostatní vrátí ${fmtCzk(total - mine)}, zůstane tu tvůj podíl ${fmtCzk(mine)}.`
       : `Rozdělí se rovným dílem mezi ${ids.length}.`;
   };
   for (const person of people()) {
@@ -2184,7 +2190,7 @@ function renderSpendPop() {
     const entry = sp.sharedId && data.shared?.entries.find((x) => x.id === sp.sharedId);
     if (entry) {
       date.append(Object.assign(document.createElement('span'), {
-        className: 'spend-shared', textContent: ` · společné z ${fmtCzk(entry.amount)}`,
+        className: 'spend-shared', textContent: sp.vrati ? ` · společné, vrátí se ${fmtCzk(sp.vrati)}` : ` · společné z ${fmtCzk(entry.amount)}`,
       }));
       del.setAttribute('aria-label', `Smazat společný nákup ${fmtCzk(entry.amount)}`);
     }
@@ -2209,7 +2215,7 @@ function renderSpendPop() {
   const foot = document.createElement('div');
   foot.className = 'spend-foot';
   // Uzavřít = zbytek už neutratím, ať nevisí ve „zbývá zaplatit“.
-  if (left > 0 || it.closed) {
+  if (leftOf(it) > 0 || (it.closed && !pokryto(it))) {
     const close = document.createElement('button');
     close.type = 'button';
     close.className = 'btn btn-quiet spend-close';
@@ -2266,7 +2272,7 @@ function openRowMenu(anchor, item, { block, onMove, onSplit, onAuto, onDelete, o
       '<span class="menu-mark menu-mark-plain" aria-hidden="true"><svg class="ico"><use href="#i-repeat"></use></svg></span>';
     const text = el('span', 'menu-text');
     text.append(
-      el('b', null, item.auto ? `Automaticky ${item.auto.day}. v měsíci` : 'Automatická platba'),
+      el('b', null, item.auto ? `Automaticky ${item.auto.day}. v měsíci${item.auto.do ? ` do ${fmtDate(item.auto.do)}` : ''}` : 'Automatická platba'),
       el('em', null, item.auto ? 'Změnit den nebo vypnout.' : 'Inkaso nebo předplatné? V den platby se zaškrtne samo.'),
     );
     auto.append(text);
@@ -2357,13 +2363,21 @@ function showAutoForm(anchor, item, onAuto) {
   day.value = String(initial);
   dayWrap.append(el('span', 'sf-label', 'Den v měsíci'), day, el('span', 'auto-suffix', '. den'));
 
+  // Splátky jednou skončí. Prázdné = platí se pořád.
+  const doWrap = el('label', 'auto-day auto-do');
+  const konec = el('input', 'sf-input');
+  konec.type = 'date';
+  konec.value = item.auto?.do || '';
+  doWrap.append(el('span', 'sf-label', 'Poslední platba'), konec);
+  const doHint = el('p', 'hint', 'Jen u splátek. Po ní položka v dalším období sama zmizí.');
+
   const next = el('p', 'auto-next');
   const paint = () => {
     const d = Math.round(Number(day.value));
     if (!(d >= 1 && d <= 31)) { next.textContent = 'Zadej den od 1 do 31.'; submitBtn.disabled = true; return; }
     submitBtn.disabled = false;
-    const due = dueDate({ auto: { day: d } }, p);
-    if (!due) { next.textContent = `V období ${p.name} tenhle den nenastane.`; return; }
+    const due = dueDate({ auto: { day: d, do: konec.value || null } }, p);
+    if (!due) { next.textContent = konec.value && konec.value < p.to ? 'Poslední platba už v tomhle období proběhla.' : `V období ${p.name} tenhle den nenastane.`; return; }
     const n = daysUntil(due);
     next.textContent = item.paid
       ? `V ${p.name} už je zaplacená. Příště se zaškrtne sama.`
@@ -2393,14 +2407,15 @@ function showAutoForm(anchor, item, onAuto) {
     const d = Math.round(Number(day.value));
     if (!(d >= 1 && d <= 31)) return;
     snapshot();
-    item.auto = { day: d };
+    item.auto = { day: d, ...(konec.value ? { do: konec.value } : {}) };
     delete item.autoSkip;
     rowMenu.hidePopover();
-    onAuto(`${item.label || 'Položka'}: zaškrtne se samo každý ${d}. den v měsíci.`);
+    onAuto(`${item.label || 'Položka'}: zaškrtne se samo každý ${d}. den v měsíci${konec.value ? `, naposledy ${fmtDate(konec.value)}` : ''}.`);
   });
   day.addEventListener('input', paint);
+  konec.addEventListener('input', paint);
 
-  form.append(head, lead, dayWrap, next, foot);
+  form.append(head, lead, dayWrap, doWrap, doHint, next, foot);
   rowMenu.replaceChildren(form);
   paint();
   placePopover(rowMenu, anchor);
@@ -3091,7 +3106,7 @@ function renderOverview() {
 
   for (const p of data.periods) {
     const inc = sumIncome(p, 'plan');
-    const out = sumExpenses(p, 'plan');
+    const out = vydajeCelkem(p);
     const bal = inc - out;
     const tr = document.createElement('tr');
     tr.className = 'overview-row';
@@ -3149,13 +3164,13 @@ function renderOverview() {
   els.overviewTable.replaceChildren(wrap);
 
   const plna = data.periods.filter((p) => sumIncome(p, 'plan') || sumExpenses(p, 'plan'));
-  const zbytky = plna.map((p) => sumIncome(p, 'plan') - sumExpenses(p, 'plan'));
+  const zbytky = plna.map((p) => sumIncome(p, 'plan') - vydajeCelkem(p));
   const prumer = zbytky.length ? zbytky.reduce((a, b) => a + b, 0) / zbytky.length : 0;
   const nej = plna[zbytky.indexOf(Math.max(...zbytky))];
   $('#vetaObdobi').replaceChildren(...(plna.length ? [
     veta(prumer < 0 ? `Průměrně ti za období chybí ${fmtCzk(-prumer)}.` : `Průměrně ti za období zbyde ${fmtCzk(prumer)}.`, plna.length > 1 ? `Nejlíp vychází ${/ \d{4}$/.test(nej.name) ? nej.name[0].toLowerCase() + nej.name.slice(1) : nej.name}.` : null),
     panel({ title: 'Měsíc po měsíci', karta: 'fialova', note: 'Světlý sloupec jsou příjmy, bílý výdaje' },
-      sloupce(plna.slice(-12).map((p) => ({ nazev: p.name, kratky: p.name.replace(/\s*\d{4}$/, '').slice(0, 3), a: sumIncome(p, 'plan'), b: sumExpenses(p, 'plan'), onclick: () => { activeId = p.id; goto('mesic'); } })),
+      sloupce(plna.slice(-12).map((p) => ({ nazev: p.name, kratky: p.name.replace(/\s*\d{4}$/, '').slice(0, 3), a: sumIncome(p, 'plan'), b: vydajeCelkem(p), onclick: () => { activeId = p.id; goto('mesic'); } })),
         { fmt: fmtCzk, a: 'příjmy', b: 'výdaje', label: 'Příjmy a výdaje po obdobích' })),
   ] : []));
 }
@@ -3313,12 +3328,13 @@ function unlinkEntrySpend(entryId) {
 function linkEntrySpend(e) {
   unlinkEntrySpend(e.id);
   const mine = e.shares[meId()];
-  if (!e.budget || !mine) return;
+  if (!e.budget || (!mine && e.paidBy !== meId())) return;
   const p = data.periods.find((x) => x.id === e.budget.periodId);
   const it = p && allItems(p).find((x) => x.id === e.budget.itemId);
   if (!it || !it.split) return;
   it.spends = it.spends || [];
-  it.spends.unshift({ id: uid(), amount: mine, date: e.date, sharedId: e.id });
+  it.spends.unshift({ id: uid(), amount: mine || 0, date: e.date, sharedId: e.id });
+  srovnejSpolecne(data);
   syncSplitActual(it);
 }
 function budgetItemOf(e) {
@@ -3396,17 +3412,9 @@ function settlePerson(pid, { via, periodId, itemId }) {
 }
 
 function cancelSettlement(sid) {
-  for (const e of shared().entries) {
-    for (const [pid, v] of Object.entries(e.settled || {})) if (v === sid) delete e.settled[pid];
-  }
-  for (const p of data.periods) {
-    for (const it of allItems(p)) {
-      if (!it.adjust) continue;
-      it.adjust = it.adjust.filter((a) => a.settlementId !== sid);
-      if (!it.adjust.length) delete it.adjust;
-    }
-  }
-  shared().settlements = shared().settlements.filter((s) => s.id !== sid);
+  zrusVyrovnani(data, sid);
+  // Platbu z výpisu, která dluh vyrovnala, příští načtení nabídne znovu.
+  if (data.vypisy?.zapsane) data.vypisy.zapsane = data.vypisy.zapsane.filter((z) => z.ref !== sid);
 }
 
 /* ---------- vykreslení ---------- */
@@ -3590,7 +3598,7 @@ function renderSharedForm() {
   // Můj podíl do rozpočtu.
   const budgetRow = el('div', 'sf-row sf-budget');
   const budgetSel = el('select', 'sf-select');
-  budgetSel.setAttribute('aria-label', 'Kam započítat můj podíl');
+  budgetSel.setAttribute('aria-label', 'Do kterého balíčku nákup patří');
   budgetRow.append(el('span', 'sf-label', 'Můj podíl'), budgetSel);
   const fillBudget = () => {
     const opts = budgetOptions(d.date);
@@ -3756,7 +3764,7 @@ function renderSharedList() {
         if (state && state !== 'ruka') { toast('Tenhle podíl je součástí vyrovnání. Zrušíš ho dole v historii vyrovnání.'); return; }
         e.settled = e.settled || {};
         if (state) delete e.settled[r.pid]; else e.settled[r.pid] = 'ruka';
-        renderShared(); save();
+        renderAll(); save();
       });
       chips.append(c);
     }
@@ -3814,7 +3822,7 @@ function renderSharedHistory() {
       avatar(s.person, 'avatar-sm'),
       el('span', 'sh-text', `${personName(s.person)} · ${rent
         ? `${s.amount > 0 ? 'odečteno z' : 'přičteno k'} nájmu${p ? ` (${p.name})` : ''}`
-        : s.amount > 0 ? 'vybráno' : 'posláno'}`),
+        : s.via === 'bank' ? 'přišlo na účet' : s.amount > 0 ? 'vybráno' : 'posláno'}`),
       el('b', 'sh-amount', fmtCzk(Math.abs(s.amount))),
     );
     const undoBtn = el('button', 'sf-link', 'Zrušit');
@@ -3991,6 +3999,7 @@ function openSettle(pid) {
 function renderAll() {
   document.body.classList.toggle('no-actual', !showActual());
   ensureShared();
+  srovnejSpolecne(data);
   // Podnikání mohlo změnit řádky v měsíci (a naopak) - srovnat a uložit.
   if (biz?.reconcile()) save();
   renderRail();
@@ -4132,7 +4141,7 @@ periodForm.addEventListener('submit', (e) => {
       // Řádky z Podnikání patří jen svému období, nové si založí samo.
       // Jednorázové věci založené z výpisu taky ne.
       created.income = created.income.filter((i) => !i.link && !i.zVypisu);
-      created.blocks.forEach((b) => { b.items = b.items.filter((i) => !i.link && !i.zVypisu); });
+      created.blocks.forEach((b) => { b.items = b.items.filter((i) => !i.link && !i.zVypisu && !(i.auto?.do && !dueDate(i, created))); });
       created.income.forEach((i) => {
         i.id = uid();
         i.actual = null;
@@ -4607,6 +4616,7 @@ function planZRozpoctu() {
     zivot: prumer('zivot'), nutne: prumer('nutne'), podnikani: prumer('podnikani'), splatkyCelkem: soucet(splatky),
     invest: soucet(sporeni.filter(jeInvest)), sporeni: soucet(sporeni.filter((it) => !jeInvest(it))),
     splatky: splatky.map((it) => ({ id: it.id, label: it.label.trim(), castka: it.plan })),
+    naCile: sporeni.filter((it) => !jeInvest(it)).map((it) => ({ label: it.label.trim(), castka: it.plan })),
     fondy: sporeni.filter((it) => jeInvest(it) && !naT212(it)).map((it) => ({ id: it.id, label: it.label.replace(/^spoření\s+/i, '').trim(), castka: it.plan })),
     ucty: topAccounts().map((a) => ({ id: a.id, name: a.name, sporici: /spoř|spor/i.test(a.name + ' ' + a.id) })),
     ...biz.prumerFoceni(),
@@ -4664,7 +4674,7 @@ function souhrnMesice(p = periodForDate(todayIso())) {
     get storageMode() { return storageMode; },
     save, renderAll, toast, snapshot, undo, skloneni, fmtCzk, fmtDate, parseNum, todayIso, uid, confirmDelete,
     plan: planZRozpoctu,
-    zaplacenoOd, sporeniRozpoctu,
+    zaplacenoOd, sporeniRozpoctu, obdobiOd: () => periodForDate(todayIso()).from,
     dane: () => biz.dluhNaDanich(),
     bizPrijmy: (y) => (biz.active() ? biz.rok(y).prijmy : 0),
   });
@@ -4682,6 +4692,7 @@ function souhrnMesice(p = periodForDate(todayIso())) {
   });
   pohyby = createPohyby({
     get data() { return data; },
+    get invest() { return invest; },
     get storageMode() { return storageMode; },
     save, renderAll, toast, skloneni, fmtCzk, fmtDate, todayIso, uid, confirmDelete, closeFloating,
     obdobi: periodForDate, podily: equalShares,
